@@ -5,9 +5,11 @@ import {
   addPageSection,
   createPage,
   deletePageSection,
+  duplicatePageSection,
   getPageById,
   listPageSections,
   listPages,
+  reorderPageSections,
   updatePageSection,
   updatePageStatus,
   writeAuditLog,
@@ -60,6 +62,15 @@ const postSchema = z.discriminatedUnion('action', [
   }),
   z.object({
     action: z.literal('delete_section'),
+    sectionId: z.string().min(1),
+  }),
+  z.object({
+    action: z.literal('reorder_sections'),
+    pageId: z.string().min(1),
+    orderedSectionIds: z.array(z.string().min(1)).min(1),
+  }),
+  z.object({
+    action: z.literal('duplicate_section'),
     sectionId: z.string().min(1),
   }),
   z.object({
@@ -184,6 +195,40 @@ export async function POST(
         summary: 'Removed section from page.',
       });
       return NextResponse.json({ ok: true });
+    }
+
+    if (body.action === 'reorder_sections') {
+      const ctx = await requireSitePermission(siteId, 'pages:write');
+      const sections = await reorderPageSections(
+        siteId,
+        body.pageId,
+        body.orderedSectionIds
+      );
+      await writeAuditLog({
+        siteId,
+        actorId: ctx.user.id,
+        actorEmail: ctx.user.email,
+        entityType: 'page',
+        entityId: body.pageId,
+        action: 'reorder:sections',
+        summary: `Reordered ${sections.length} sections on page.`,
+      });
+      return NextResponse.json({ ok: true, sections });
+    }
+
+    if (body.action === 'duplicate_section') {
+      const ctx = await requireSitePermission(siteId, 'pages:write');
+      const section = await duplicatePageSection(siteId, body.sectionId);
+      await writeAuditLog({
+        siteId,
+        actorId: ctx.user.id,
+        actorEmail: ctx.user.email,
+        entityType: 'section',
+        entityId: section.id,
+        action: 'duplicate:section',
+        summary: `Duplicated section "${section.templateSlug}".`,
+      });
+      return NextResponse.json({ ok: true, section }, { status: 201 });
     }
 
     // transition_page via @autoweb/workflow

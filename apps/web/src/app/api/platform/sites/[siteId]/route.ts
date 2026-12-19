@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { PERMISSIONS } from '@autoweb/core';
-import { updateSite, writeAuditLog } from '@autoweb/db';
+import { getSiteById, updateSite, writeAuditLog } from '@autoweb/db';
+import { SITE_WORKFLOW, transition } from '@autoweb/workflow';
 import { requirePlatformAdmin } from '@/lib/auth';
 import { formatZodErrors, handleApiError } from '@/lib/http';
 
@@ -26,15 +27,42 @@ export async function PATCH(
       );
     }
 
-    const site = await updateSite(siteId, parsed.data);
+    const current = await getSiteById(siteId);
+    if (!current) {
+      return NextResponse.json({ ok: false, message: 'Site not found.' }, { status: 404 });
+    }
+
+    let nextStatus = current.status ?? 'active';
+    if (parsed.data.status && parsed.data.status !== nextStatus) {
+      const wf = transition({
+        machine: SITE_WORKFLOW,
+        currentState: nextStatus,
+        targetState: parsed.data.status,
+        actorPermissions: PERMISSIONS,
+      });
+      if (!wf.allowed) {
+        return NextResponse.json(
+          { ok: false, message: wf.reason },
+          { status: wf.statusCode }
+        );
+      }
+      nextStatus = wf.nextState;
+    }
+
+    const site = await updateSite(siteId, {
+      ...parsed.data,
+      status: nextStatus,
+    });
     await writeAuditLog({
       siteId,
       actorId: admin.id,
       actorEmail: admin.email,
       entityType: 'site',
       entityId: siteId,
-      action: 'platform:update_entitlements',
-      summary: `Updated tenant status=${site.status ?? 'active'}, allowedPermissions=${site.allowedPermissions?.length ?? PERMISSIONS.length}.`,
+      action: parsed.data.status ? `workflow:site_${nextStatus}` : 'platform:update_entitlements',
+      summary: parsed.data.status
+        ? `Moved website status to ${nextStatus} via site-lifecycle workflow.`
+        : `Updated tenant allowedPermissions=${site.allowedPermissions?.length ?? PERMISSIONS.length}.`,
     });
 
     return NextResponse.json({ ok: true, site });

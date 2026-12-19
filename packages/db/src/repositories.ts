@@ -611,6 +611,82 @@ export async function deletePageSection(
   await removeRecord('sections', sectionId, state);
 }
 
+export async function reorderPageSections(
+  siteId: string,
+  pageId: string,
+  orderedSectionIds: string[]
+): Promise<PageSectionRecord[]> {
+  const state = await loadState();
+  const pageSections = state.sections
+    .filter((s) => s.siteId === siteId && s.pageId === pageId)
+    .sort((a, b) => a.order - b.order);
+
+  const byId = new Map(pageSections.map((s) => [s.id, s]));
+  const timestamp = nowIso();
+  const updatedList: PageSectionRecord[] = [];
+
+  for (let i = 0; i < orderedSectionIds.length; i += 1) {
+    const sec = byId.get(orderedSectionIds[i]);
+    if (!sec) continue;
+    byId.delete(sec.id);
+    const updated: PageSectionRecord = { ...sec, order: i, updatedAt: timestamp };
+    await persistRecord('sections', updated, state);
+    updatedList.push(updated);
+  }
+  for (const leftover of byId.values()) {
+    const updated: PageSectionRecord = {
+      ...leftover,
+      order: updatedList.length,
+      updatedAt: timestamp,
+    };
+    await persistRecord('sections', updated, state);
+    updatedList.push(updated);
+  }
+  return updatedList;
+}
+
+export async function duplicatePageSection(
+  siteId: string,
+  sectionId: string
+): Promise<PageSectionRecord> {
+  const state = await loadState();
+  const current = state.sections.find(
+    (s) => s.siteId === siteId && s.id === sectionId
+  );
+  if (!current) throw new Error('Section not found.');
+  const siblings = state.sections
+    .filter((s) => s.siteId === siteId && s.pageId === current.pageId)
+    .sort((a, b) => a.order - b.order);
+  const timestamp = nowIso();
+  const copy: PageSectionRecord = {
+    ...current,
+    id: createId(),
+    order: current.order + 1,
+    draftContent: JSON.parse(JSON.stringify(current.draftContent)) as Record<string, unknown>,
+    publishedContent: JSON.parse(JSON.stringify(current.publishedContent)) as Record<string, unknown>,
+    version: 1,
+    updatedAt: timestamp,
+  };
+  await persistRecord('sections', copy, state);
+
+  // Shift subsequent siblings down cleanly
+  let cursor = 0;
+  for (const s of siblings) {
+    if (s.id === current.id) {
+      if (s.order !== cursor) {
+        await persistRecord('sections', { ...s, order: cursor, updatedAt: timestamp }, state);
+      }
+      cursor += 2;
+      continue;
+    }
+    if (s.order !== cursor) {
+      await persistRecord('sections', { ...s, order: cursor, updatedAt: timestamp }, state);
+    }
+    cursor += 1;
+  }
+  return copy;
+}
+
 // --- Collections & DynamicData ---
 
 export async function listCollections(siteId: string): Promise<CollectionDefRecord[]> {

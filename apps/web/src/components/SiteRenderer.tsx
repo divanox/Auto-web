@@ -13,6 +13,13 @@ interface SiteRendererProps {
   mode: 'published' | 'draft';
 }
 
+function getBrandInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'BR';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
 export function SiteRenderer({ site, sections, mode }: SiteRendererProps) {
   const theme = getThemePack(site.themeId);
   const cssVars = tokensToCssVariables(site.theme) as CSSProperties;
@@ -26,18 +33,22 @@ export function SiteRenderer({ site, sections, mode }: SiteRendererProps) {
         </div>
       )}
 
-      {/* Generic Configurable Header */}
+      {/* World 3 — 100% White-Label Public Header */}
       <header className="sticky top-0 z-40 bg-[var(--aw-surface)]/95 backdrop-blur border-b border-[var(--aw-outline)]">
-        <div className="max-w-7xl mx-auto px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
+        <div className="max-w-6xl mx-auto px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
           <a href="#home" className="inline-flex items-center gap-3">
-            {site.brand.logoIconUrl && (
+            {site.brand.logoIconUrl ? (
               <img
                 src={sanitizeSafeUrl(site.brand.logoIconUrl)}
                 alt={site.brand.shortName}
                 className="h-9 w-auto object-contain"
               />
+            ) : (
+              <span className="h-8 w-8 rounded-md bg-[var(--aw-primary)] text-white text-xs font-semibold inline-flex items-center justify-center">
+                {getBrandInitials(site.brand.shortName)}
+              </span>
             )}
-            <span className="text-sm font-bold tracking-tight uppercase text-[var(--aw-on-surface)]">
+            <span className="text-sm font-semibold tracking-tight text-[var(--aw-on-surface)]">
               {site.brand.shortName}
             </span>
           </a>
@@ -47,7 +58,7 @@ export function SiteRenderer({ site, sections, mode }: SiteRendererProps) {
               <a
                 key={link.label}
                 href={sanitizeSafeUrl(link.href)}
-                className="text-sm font-medium text-[var(--aw-on-surface-muted)] hover:text-[var(--aw-on-surface)]"
+                className="text-sm font-medium text-[var(--aw-on-surface-muted)] hover:text-[var(--aw-on-surface)] transition-colors"
               >
                 {link.label}
               </a>
@@ -57,7 +68,7 @@ export function SiteRenderer({ site, sections, mode }: SiteRendererProps) {
           <div className="flex items-center gap-3">
             <a
               href={sanitizeSafeUrl(site.navigation.ctaHref)}
-              className="hidden sm:inline-flex rounded bg-[var(--aw-primary)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--aw-primary-container)]"
+              className="hidden sm:inline-flex items-center justify-center rounded-md bg-[var(--aw-primary)] px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-[var(--aw-primary-container)] transition-colors"
             >
               {site.navigation.ctaLabel}
             </a>
@@ -72,7 +83,7 @@ export function SiteRenderer({ site, sections, mode }: SiteRendererProps) {
             return (
               <div
                 key={section.id}
-                className="max-w-7xl mx-auto px-6 py-10 text-center text-sm text-slate-500 border-b border-dashed"
+                className="max-w-6xl mx-auto px-6 py-10 text-center text-sm text-slate-500 border-b border-dashed"
               >
                 Unknown section template: <code>{section.templateSlug}</code>
               </div>
@@ -100,29 +111,35 @@ export function SiteRenderer({ site, sections, mode }: SiteRendererProps) {
         })}
       </main>
 
-      {/* Generic Configurable Footer */}
+      {/* World 3 — 100% White-Label Public Footer */}
       <footer className="bg-[var(--aw-navy)] text-[#DAE2FD]">
-        <div className="max-w-7xl mx-auto px-6 lg:px-8 py-14">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-10 pb-12 border-b border-[#434655]">
+        <div className="max-w-6xl mx-auto px-6 lg:px-8 py-14">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-10 pb-12 border-b border-slate-700/70">
             <div className="lg:col-span-4 flex flex-col gap-4">
               <div className="inline-flex items-center gap-3">
-                {site.brand.logoIconUrl && (
-                  <span className="h-9 w-9 rounded bg-white p-1 inline-flex items-center justify-center">
+                {site.brand.logoIconUrl ? (
+                  <span className="h-9 w-9 rounded-md bg-white p-1 inline-flex items-center justify-center">
                     <img
                       src={sanitizeSafeUrl(site.brand.logoIconUrl)}
                       alt={site.brand.shortName}
                       className="h-full w-auto object-contain"
                     />
                   </span>
+                ) : (
+                  <span className="h-9 w-9 rounded-md bg-[var(--aw-primary)] text-white text-xs font-semibold inline-flex items-center justify-center">
+                    {getBrandInitials(site.brand.shortName)}
+                  </span>
                 )}
                 <div className="flex flex-col leading-tight">
-                  <span className="text-sm font-bold uppercase">{site.brand.shortName}</span>
+                  <span className="text-sm font-semibold">{site.brand.shortName}</span>
                   <span className="font-mono text-[10px] tracking-[0.12em] uppercase text-[var(--aw-accent-soft)]">
                     {site.brand.tagline}
                   </span>
                 </div>
               </div>
-              <p className="text-sm text-[#C4C5D7] max-w-sm">{site.brand.positioning}</p>
+              <p className="text-sm text-[#C4C5D7] max-w-sm leading-relaxed">
+                {site.brand.positioning}
+              </p>
             </div>
 
             {site.navigation.footerGroups.map((group) => (
@@ -135,7 +152,7 @@ export function SiteRenderer({ site, sections, mode }: SiteRendererProps) {
                     <li key={link.label}>
                       <a
                         href={sanitizeSafeUrl(link.href)}
-                        className="text-sm text-[#C4C5D7] hover:text-white"
+                        className="text-sm text-[#C4C5D7] hover:text-white transition-colors"
                       >
                         {link.label}
                       </a>
@@ -153,7 +170,7 @@ export function SiteRenderer({ site, sections, mode }: SiteRendererProps) {
                 {site.brand.contactChannels.map((ch) => (
                   <li key={ch.id} className="break-words">
                     {ch.href ? (
-                      <a href={sanitizeSafeUrl(ch.href)} className="hover:text-white">
+                      <a href={sanitizeSafeUrl(ch.href)} className="hover:text-white transition-colors">
                         {ch.value}
                       </a>
                     ) : (
@@ -165,11 +182,11 @@ export function SiteRenderer({ site, sections, mode }: SiteRendererProps) {
             </div>
           </div>
 
-          <div className="pt-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-sm text-[#C4C5D7]">
+          <div className="pt-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-[#C4C5D7]">
             <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
               <span>{site.brand.copyrightNotice}</span>
               {site.brand.registrationLabel && site.brand.registrationValue && (
-                <span className="font-mono text-xs opacity-80">
+                <span className="font-mono text-[11px] opacity-80">
                   {site.brand.registrationLabel}: {site.brand.registrationValue}
                 </span>
               )}
