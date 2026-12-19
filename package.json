@@ -1,0 +1,21 @@
+{
+  "name": "auto-web-platform",
+  "private": true,
+  "version": "2.0.0",
+  "workspaces": [
+    "packages/*",
+    "packages/themes/*",
+    "seeds/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=@autoweb/web",
+    "build": "npm run build --workspace=@autoweb/web",
+    "start": "npm run start --workspace=@autoweb/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "node --experimental-strip-types --test packages/core/tests/*.test.ts packages/workflow/tests/*.test.ts packages/db/tests/*.test.ts"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

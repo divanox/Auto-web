@@ -1,0 +1,22 @@
+{
+  "name": "@autoweb/theme-corporate-b2b",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.tsx",
+  "types": "./src/index.tsx",
+  "exports": {
+    ".": "./src/index.tsx"
+  },
+  "dependencies": {
+    "@autoweb/core": "1.0.0",
+    "@autoweb/form-engine": "1.0.0",
+    "@autoweb/theme-sdk": "1.0.0",
+    "lucide-react": "^0.469.0",
+    "react": "^19.0.0",
+    "zod": "^3.24.2"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  }
+}
