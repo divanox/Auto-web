@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   AuditLogRecord,
@@ -50,6 +51,9 @@ function emptyData(): LocalStoreData {
 export function getStoreFilePath(): string {
   if (process.env.AUTOWEB_DATA_FILE) {
     return path.resolve(process.env.AUTOWEB_DATA_FILE);
+  }
+  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    return path.join(os.tmpdir(), 'autoweb-data', 'autoweb-db.json');
   }
   return path.resolve(process.cwd(), '.data', 'autoweb-db.json');
 }

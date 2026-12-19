@@ -22,9 +22,15 @@ export async function connectMongo(): Promise<typeof mongoose> {
     throw new Error('MONGODB_URI is not configured.');
   }
   if (!globalForMongo.__autowebMongoPromise) {
-    globalForMongo.__autowebMongoPromise = mongoose.connect(uri, {
-      bufferCommands: false,
-    });
+    globalForMongo.__autowebMongoPromise = mongoose
+      .connect(uri, {
+        bufferCommands: false,
+        serverSelectionTimeoutMS: 5000,
+      })
+      .catch((err) => {
+        globalForMongo.__autowebMongoPromise = undefined;
+        throw err;
+      });
   }
   return globalForMongo.__autowebMongoPromise;
 }
