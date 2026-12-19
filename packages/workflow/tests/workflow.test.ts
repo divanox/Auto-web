@@ -4,6 +4,7 @@ import { DEFAULT_ROLE_PERMISSIONS } from '@autoweb/core';
 import {
   INQUIRY_WORKFLOW,
   PAGE_WORKFLOW,
+  SITE_WORKFLOW,
   getAvailableTransitions,
   transition,
 } from '../src/index.ts';
@@ -58,5 +59,34 @@ describe('@autoweb/workflow state machine', () => {
       editorActions.map((a) => a.to),
       ['in_review']
     );
+  });
+
+  it('controls site suspend and reactivate lifecycle via SITE_WORKFLOW', () => {
+    const blocked = transition({
+      machine: SITE_WORKFLOW,
+      currentState: 'active',
+      targetState: 'suspended',
+      actorPermissions: DEFAULT_ROLE_PERMISSIONS.admin,
+    });
+    assert.equal(blocked.allowed, false);
+    if (!blocked.allowed) assert.equal(blocked.statusCode, 403);
+
+    const suspend = transition({
+      machine: SITE_WORKFLOW,
+      currentState: 'active',
+      targetState: 'suspended',
+      actorPermissions: DEFAULT_ROLE_PERMISSIONS.owner,
+    });
+    assert.equal(suspend.allowed, true);
+    if (suspend.allowed) assert.equal(suspend.nextState, 'suspended');
+
+    const reactivate = transition({
+      machine: SITE_WORKFLOW,
+      currentState: 'suspended',
+      targetState: 'active',
+      actorPermissions: DEFAULT_ROLE_PERMISSIONS.owner,
+    });
+    assert.equal(reactivate.allowed, true);
+    if (reactivate.allowed) assert.equal(reactivate.nextState, 'active');
   });
 });

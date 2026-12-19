@@ -2,40 +2,41 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  CheckCircle2,
   Database,
   ExternalLink,
   Eye,
   FileText,
+  Globe,
   History,
   Inbox,
   LayoutDashboard,
   LogOut,
   Navigation,
   Palette,
-  Plus,
   Shield,
   Trash2,
 } from 'lucide-react';
+import { z } from 'zod';
 import {
+  PERMISSIONS,
   ROLE_DESCRIPTIONS,
   SYSTEM_ROLE_KEYS,
   type AuditLogRecord,
   type CollectionDefRecord,
   type CollectionItemRecord,
+  type ContentStatus,
   type InquiryRecord,
   type MembershipRecord,
-  type PageRecord,
-  type PageSectionRecord,
   type Permission,
   type PublicUser,
   type SiteRecord,
   type SystemRoleKey,
 } from '@autoweb/core';
 import { DynamicForm, buildZodFromFieldSpecs } from '@autoweb/form-engine';
-import { corporateB2bTheme } from '@autoweb/theme-corporate-b2b';
 import {
   siteBrandSchema,
   siteNavigationSchema,
@@ -48,7 +49,30 @@ import {
   PAGE_WORKFLOW,
   getAvailableTransitions,
 } from '@autoweb/workflow';
+import {
+  PagesAndSectionsBuilder,
+  type PageWithSections,
+} from '@/components/PagesAndSectionsBuilder';
 import { PermissionMatrix } from '@/components/PermissionMatrix';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import { Separator } from '@/components/ui/separator';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 type TabKey =
   | 'overview'
@@ -60,13 +84,61 @@ type TabKey =
   | 'team'
   | 'audit';
 
-interface PageWithSections extends PageRecord {
-  sections: PageSectionRecord[];
-}
-
 interface CollectionWithItems extends CollectionDefRecord {
   items: CollectionItemRecord[];
 }
+
+const inviteMemberSchema = z.object({
+  name: z.string().trim().min(2, 'Full name is required.'),
+  email: z.string().trim().email('Enter a valid email.'),
+  password: z.string().min(8, 'Initial password must be at least 8 characters.'),
+  roleKey: z.enum(SYSTEM_ROLE_KEYS),
+});
+
+const inviteMemberFieldMeta = {
+  name: { label: 'Full Name', placeholder: 'e.g. Alex Rivera' },
+  email: { label: 'Work Email', widget: 'email' as const, placeholder: 'alex@company.com' },
+  password: {
+    label: 'Initial Password',
+    widget: 'password' as const,
+    placeholder: 'Minimum 8 characters',
+  },
+  roleKey: {
+    label: 'Role',
+    widget: 'select' as const,
+    options: SYSTEM_ROLE_KEYS.map((role) => ({
+      value: role,
+      label: `${role.toUpperCase()} — ${ROLE_DESCRIPTIONS[role]}`,
+    })),
+  },
+};
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'ST';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
+function pageStatusVariant(status: ContentStatus) {
+  switch (status) {
+    case 'published':
+      return 'published' as const;
+    case 'approved':
+      return 'approved' as const;
+    case 'in_review':
+      return 'review' as const;
+    default:
+      return 'draft' as const;
+  }
+}
+
+const WORKFLOW_STEPS: Array<{ state: ContentStatus; step: string; label: string }> = [
+  { state: 'draft', step: '01', label: 'Draft' },
+  { state: 'in_review', step: '02', label: 'In Review' },
+  { state: 'approved', step: '03', label: 'Approved' },
+  { state: 'published', step: '04', label: 'Published' },
+];
 
 export function TenantStudioClient({
   userEmail,
@@ -87,19 +159,12 @@ export function TenantStudioClient({
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const [pages, setPages] = useState<PageWithSections[]>([]);
-  const [selectedSection, setSelectedSection] = useState<PageSectionRecord | null>(null);
   const [collections, setCollections] = useState<CollectionWithItems[]>([]);
   const [inquiries, setInquiries] = useState<InquiryRecord[]>([]);
   const [members, setMembers] = useState<Array<MembershipRecord & { user: PublicUser }>>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
-
-  const [invite, setInvite] = useState<{
-    email: string;
-    name: string;
-    password: string;
-    roleKey: SystemRoleKey;
-    customPermissions: Permission[];
-  }>({ email: '', name: '', password: '', roleKey: 'editor', customPermissions: [] });
+  const [customPerms, setCustomPerms] = useState<Permission[]>([]);
+  const [inviting, setInviting] = useState(false);
 
   const can = (perm: Permission) => permissions.includes(perm);
 
@@ -158,19 +223,18 @@ export function TenantStudioClient({
     await refresh();
   }
 
-  async function pageAction(payload: Record<string, unknown>, okMessage: string) {
+  async function transitionPage(pageId: string, targetState: ContentStatus) {
     const res = await fetch(`/api/admin/sites/${site.id}/pages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ action: 'transition_page', pageId, targetState }),
     });
     const json = (await res.json()) as { ok?: boolean; message?: string };
     if (!res.ok || !json.ok) {
-      flash('err', json.message || 'Action failed.');
+      flash('err', json.message || 'Transition failed.');
       return;
     }
-    flash('ok', okMessage);
-    setSelectedSection(null);
+    flash('ok', `Page moved to ${targetState.replace('_', ' ')}.`);
     await refresh();
   }
 
@@ -180,641 +244,958 @@ export function TenantStudioClient({
     router.refresh();
   }
 
-  const navTabs: Array<{ id: TabKey; label: string; icon: typeof LayoutDashboard; show: boolean }> = [
-    { id: 'overview', label: 'Overview', icon: LayoutDashboard, show: true },
-    { id: 'theme', label: 'Theme Studio', icon: Palette, show: can('site:theme') },
-    { id: 'brand', label: 'Brand, Nav & SEO', icon: Navigation, show: can('site:settings') || can('site:navigation') },
-    { id: 'pages', label: 'Pages & Sections', icon: FileText, show: can('pages:read') },
-    { id: 'collections', label: 'Collections', icon: Database, show: can('collections:read') },
-    { id: 'inquiries', label: 'Inquiries', icon: Inbox, show: can('inquiries:read') },
-    { id: 'team', label: 'Team & RBAC', icon: Shield, show: can('users:manage') },
-    { id: 'audit', label: 'Audit Log', icon: History, show: can('audit:read') },
-  ];
+  const totalSections = useMemo(
+    () => pages.reduce((acc, p) => acc + p.sections.length, 0),
+    [pages]
+  );
+  const newInquiriesCount = useMemo(
+    () => inquiries.filter((inq) => inq.status === 'new').length,
+    [inquiries]
+  );
+  const pendingReviewPages = useMemo(
+    () => pages.filter((p) => p.status === 'in_review'),
+    [pages]
+  );
+  const homePage = pages.find((p) => p.isHomePage) ?? pages[0] ?? null;
+  const activeStepIndex = homePage
+    ? WORKFLOW_STEPS.findIndex((s) => s.state === homePage.status)
+    : 0;
 
-  const homePage = pages[0];
+  const healthChecks = useMemo(
+    () => [
+      {
+        label: 'SEO Title Configured',
+        ok: Boolean(site.seo.title && site.seo.title.trim().length > 0),
+      },
+      {
+        label: 'Meta Description Present',
+        ok: Boolean(site.seo.description && site.seo.description.trim().length > 10),
+      },
+      {
+        label: 'Home Page Published',
+        ok: homePage?.status === 'published',
+      },
+      {
+        label: 'Contact Channels Added',
+        ok: site.brand.contactChannels.length > 0,
+      },
+    ],
+    [site, homePage]
+  );
+  const healthScore = healthChecks.filter((c) => c.ok).length;
+  const entitledModulesCount = site.allowedPermissions?.length ?? PERMISSIONS.length;
 
-  return (
-    <div className="min-h-screen flex bg-slate-50 text-slate-900">
-      {/* Isolated Single-Tenant Sidebar */}
-      <aside className="w-64 shrink-0 bg-[#0B1326] text-[#DAE2FD] flex flex-col border-r border-[#434655]">
-        <div className="p-5 border-b border-[#434655] flex flex-col gap-2">
-          {isPlatformAdmin && (
-            <Link
-              href="/admin"
-              className="inline-flex items-center gap-1.5 text-[11px] font-mono text-[#B7C4FF] hover:text-white"
-            >
-              <ArrowLeft className="h-3 w-3" aria-hidden="true" />
-              Back to Platform Console
-            </Link>
-          )}
-          <div className="text-sm font-bold truncate text-white">{site.brand.shortName}</div>
-          <span className="font-mono text-[10px] uppercase tracking-wider text-[#C4C5D7]">
-            Site Studio · Role: {roleKey}
-          </span>
-        </div>
-
-        <nav className="flex-1 p-3 flex flex-col gap-1">
-          {navTabs
-            .filter((t) => t.show)
-            .map((t) => {
-              const Icon = t.icon;
-              const active = tab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => {
-                    setTab(t.id);
-                    setSelectedSection(null);
-                  }}
-                  className={`flex items-center gap-2.5 rounded px-3 py-2 text-sm font-medium text-left transition-colors ${
-                    active
-                      ? 'bg-[#0037B0] text-white'
-                      : 'text-[#C4C5D7] hover:bg-[#171F33] hover:text-white'
-                  }`}
-                >
-                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>{t.label}</span>
-                </button>
-              );
-            })}
-        </nav>
-
-        <div className="p-4 border-t border-[#434655] flex flex-col gap-2 text-xs">
-          <div className="truncate text-[#C4C5D7]">{userEmail}</div>
-          <button
-            type="button"
-            onClick={logout}
-            className="inline-flex items-center gap-1.5 text-slate-300 hover:text-white"
-          >
-            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-            Sign Out
-          </button>
-        </div>
-      </aside>
-
-      <main className="flex-1 min-w-0 flex flex-col">
-        <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <h1 className="text-lg font-semibold truncate">{site.brand.legalName}</h1>
-            <span className="rounded-full bg-slate-100 border border-slate-200 px-2.5 py-0.5 font-mono text-[11px] text-slate-600">
-              {site.themeId}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <a
-              href={`/preview/${site.slug}`}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
-            >
-              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-              Draft Preview
-            </a>
-            <a
-              href={`/sites/${site.slug}`}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 rounded bg-[#0037B0] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
-            >
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-              Live Site
-            </a>
-          </div>
-        </header>
-
+  // Full-viewport 3-pane Builder mode
+  if (tab === 'pages' && can('pages:read')) {
+    return (
+      <div className="relative">
         {toast && (
           <div
             role="status"
-            className={`mx-6 mt-4 rounded border px-4 py-2.5 text-sm ${
+            className={`fixed bottom-4 right-4 z-50 rounded-md border px-4 py-2.5 text-xs font-medium shadow-lg ${
               toast.kind === 'ok'
-                ? 'border-blue-300 bg-blue-50 text-blue-900'
-                : 'border-red-300 bg-red-50 text-red-800'
+                ? 'border-blue-200 bg-client-brand-soft text-client-brand-foreground'
+                : 'border-red-200 bg-status-suspended-bg text-status-suspended-text'
             }`}
           >
             {toast.text}
           </div>
         )}
+        <PagesAndSectionsBuilder
+          site={site}
+          pages={pages}
+          permissions={permissions}
+          onBack={() => setTab('overview')}
+          onRefresh={refresh}
+          flash={flash}
+        />
+      </div>
+    );
+  }
 
-        <div className="p-6 max-w-5xl w-full flex flex-col gap-6">
+  const contentNav: Array<{
+    id: TabKey;
+    label: string;
+    icon: typeof LayoutDashboard;
+    show: boolean;
+    count?: number;
+  }> = [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard, show: true },
+    { id: 'pages', label: 'Pages & Sections', icon: FileText, show: can('pages:read'), count: pages.length },
+    { id: 'theme', label: 'Theme Studio', icon: Palette, show: can('site:theme') },
+    {
+      id: 'brand',
+      label: 'Brand, Nav & SEO',
+      icon: Navigation,
+      show: can('site:settings') || can('site:navigation'),
+    },
+    {
+      id: 'collections',
+      label: 'Collections',
+      icon: Database,
+      show: can('collections:read'),
+      count: collections.length,
+    },
+    {
+      id: 'inquiries',
+      label: 'Inquiries',
+      icon: Inbox,
+      show: can('inquiries:read'),
+      count: newInquiriesCount > 0 ? newInquiriesCount : undefined,
+    },
+  ];
+
+  const governanceNav: Array<{
+    id: TabKey;
+    label: string;
+    icon: typeof Shield;
+    show: boolean;
+  }> = [
+    { id: 'team', label: 'Team & RBAC', icon: Shield, show: can('users:manage') },
+    { id: 'audit', label: 'Audit Log', icon: History, show: can('audit:read') },
+  ];
+
+  return (
+    <div className="min-h-screen flex bg-background text-foreground">
+      {/* World 2 — Clean Light Tenant Studio Sidebar */}
+      <aside className="w-60 shrink-0 bg-card border-r border-border flex flex-col">
+        <div className="p-4 border-b border-border flex flex-col gap-2.5">
+          {isPlatformAdmin && (
+            <Link
+              href="/admin"
+              className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground hover:text-client-brand"
+            >
+              <ArrowLeft className="h-3 w-3" aria-hidden="true" />
+              Platform Console
+            </Link>
+          )}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="h-8 w-8 rounded-md bg-client-brand text-white font-semibold text-xs flex items-center justify-center shrink-0">
+              {getInitials(site.brand.shortName)}
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-foreground truncate">
+                {site.brand.shortName}
+              </div>
+              <div className="font-mono text-[10px] text-muted-foreground truncate">
+                {site.domains[0] || `/sites/${site.slug}`}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <nav className="flex-1 py-4 flex flex-col gap-5" aria-label="Site studio navigation">
+          <div className="flex flex-col gap-0.5 px-2">
+            <div className="px-2.5 pb-1.5 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+              Workspace
+            </div>
+            {contentNav
+              .filter((t) => t.show)
+              .map((t) => {
+                const Icon = t.icon;
+                const active = tab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setTab(t.id)}
+                    className={`flex items-center justify-between gap-2 rounded-md px-2.5 py-2 text-xs font-medium text-left transition-colors ${
+                      active
+                        ? 'bg-client-brand-soft text-client-brand-foreground'
+                        : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{t.label}</span>
+                    </span>
+                    {t.count !== undefined && (
+                      <Badge variant={t.id === 'inquiries' ? 'brand' : 'secondary'} className="font-mono text-[10px] px-1.5 py-0">
+                        {t.count}
+                      </Badge>
+                    )}
+                  </button>
+                );
+              })}
+          </div>
+
+          {governanceNav.some((g) => g.show) && (
+            <div className="flex flex-col gap-0.5 px-2">
+              <div className="px-2.5 pb-1.5 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+                Governance
+              </div>
+              {governanceNav
+                .filter((t) => t.show)
+                .map((t) => {
+                  const Icon = t.icon;
+                  const active = tab === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setTab(t.id)}
+                      className={`flex items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium text-left transition-colors ${
+                        active
+                          ? 'bg-client-brand-soft text-client-brand-foreground'
+                          : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                      }`}
+                    >
+                      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{t.label}</span>
+                    </button>
+                  );
+                })}
+            </div>
+          )}
+        </nav>
+
+        <div className="p-4 border-t border-border flex flex-col gap-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="h-7 w-7 rounded-full bg-secondary text-foreground font-mono text-[10px] font-semibold flex items-center justify-center shrink-0">
+              {getInitials(userEmail)}
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-foreground truncate">{userEmail}</div>
+              <div className="font-mono text-[10px] uppercase text-muted-foreground">
+                Role: {roleKey}
+              </div>
+            </div>
+          </div>
+          <Button variant="ghost" size="sm" onClick={logout} className="justify-start px-2 text-muted-foreground">
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            Sign Out
+          </Button>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="h-14 bg-card border-b border-border px-6 flex items-center justify-between gap-4 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h1 className="text-base font-semibold tracking-tight truncate">
+              {site.brand.legalName}
+            </h1>
+            {homePage && (
+              <Badge variant={pageStatusVariant(homePage.status)} className="capitalize hidden sm:inline-flex">
+                {homePage.status.replace('_', ' ')}
+              </Badge>
+            )}
+            <span className="hidden lg:inline text-[11px] text-muted-foreground">
+              Signed in as <strong className="text-foreground capitalize">{roleKey}</strong> ·{' '}
+              {entitledModulesCount} of {PERMISSIONS.length} permissions entitled
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <Button variant="outline" size="xs" asChild>
+              <a href={`/preview/${site.slug}`} target="_blank" rel="noreferrer">
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                Preview Website
+              </a>
+            </Button>
+            <Button variant="brand" size="xs" asChild>
+              <a href={`/sites/${site.slug}`} target="_blank" rel="noreferrer">
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                View Live Site
+              </a>
+            </Button>
+          </div>
+        </header>
+
+        <main className="flex-1 p-6 max-w-6xl w-full mx-auto flex flex-col gap-5">
+          {toast && (
+            <div
+              role="status"
+              className={`rounded-md border px-4 py-2.5 text-xs font-medium ${
+                toast.kind === 'ok'
+                  ? 'border-blue-200 bg-client-brand-soft text-client-brand-foreground'
+                  : 'border-red-200 bg-status-suspended-bg text-status-suspended-text'
+              }`}
+            >
+              {toast.text}
+            </div>
+          )}
+
+          {/* TAB: Overview (Matching TenantSiteOverview.html with real DB values) */}
           {tab === 'overview' && (
-            <div className="flex flex-col gap-6">
+            <div className="flex flex-col gap-5">
+              {/* 4-Card KPI Strip */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 {[
-                  { label: 'Pages', value: pages.length },
-                  { label: 'Sections', value: homePage?.sections.length ?? 0 },
-                  { label: 'Collections', value: collections.length },
-                  { label: 'Inquiries', value: inquiries.length },
+                  { label: 'Total Pages', value: pages.length, hint: `${pages.filter((p) => p.status === 'published').length} published` },
+                  { label: 'Sections', value: totalSections, hint: 'Across all pages' },
+                  { label: 'Collections', value: collections.length, hint: `${collections.reduce((a, c) => a + c.items.length, 0)} records` },
+                  { label: 'New Inquiries', value: newInquiriesCount, hint: `${inquiries.length} total leads` },
                 ].map((stat) => (
-                  <div
-                    key={stat.label}
-                    className="rounded-lg border border-slate-200 bg-white p-5 flex flex-col gap-1"
-                  >
-                    <span className="text-xs font-medium text-slate-500 uppercase">
-                      {stat.label}
-                    </span>
-                    <span className="text-2xl font-bold">{stat.value}</span>
-                  </div>
+                  <Card key={stat.label}>
+                    <CardContent className="p-4 flex flex-col gap-1">
+                      <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                        {stat.label}
+                      </span>
+                      <span className="text-2xl font-semibold tracking-tight text-foreground">
+                        {stat.value}
+                      </span>
+                      <span className="text-[11px] text-muted-foreground">{stat.hint}</span>
+                    </CardContent>
+                  </Card>
                 ))}
               </div>
-              <div className="rounded-lg border border-slate-200 bg-white p-6 flex flex-col gap-3">
-                <h2 className="text-base font-semibold">Allowed Permissions</h2>
-                <p className="text-sm text-slate-600">{ROLE_DESCRIPTIONS[roleKey]}</p>
-                <div className="flex flex-wrap gap-2">
-                  {permissions.map((perm) => (
-                    <span
-                      key={perm}
-                      className="rounded bg-slate-100 border border-slate-200 px-2.5 py-1 font-mono text-xs text-slate-700"
-                    >
-                      {perm}
-                    </span>
-                  ))}
+
+              {/* 2/3 + 1/3 Grid */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                {/* Left Column (2/3) */}
+                <div className="lg:col-span-2 flex flex-col gap-5">
+                  {/* Publishing Workflow Card */}
+                  <Card>
+                    <CardHeader className="pb-3 flex-row items-center justify-between gap-2">
+                      <div>
+                        <CardTitle>Publishing Workflow</CardTitle>
+                        <CardDescription className="mt-1">
+                          State machine powered by <code className="font-mono">@autoweb/workflow</code>
+                          {homePage ? ` · Home page: ${homePage.title}` : ''}
+                        </CardDescription>
+                      </div>
+                      {homePage && can('pages:read') && (
+                        <Button variant="outline" size="xs" onClick={() => setTab('pages')}>
+                          Open Builder
+                        </Button>
+                      )}
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-4">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {WORKFLOW_STEPS.map((s, idx) => {
+                          const isCurrent = homePage?.status === s.state;
+                          const isPassed = activeStepIndex > idx;
+                          return (
+                            <div
+                              key={s.state}
+                              className={`rounded-md border p-3 flex flex-col gap-1 ${
+                                isCurrent
+                                  ? 'border-client-brand bg-client-brand-soft'
+                                  : isPassed
+                                    ? 'border-emerald-200 bg-status-published-bg/50'
+                                    : 'border-border bg-muted/40'
+                              }`}
+                            >
+                              <span className="font-mono text-[10px] text-muted-foreground">
+                                Step {s.step}
+                              </span>
+                              <span className="text-xs font-semibold text-foreground">
+                                {s.label}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {homePage && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
+                          <span className="text-[11px] text-muted-foreground">
+                            Available actions for role <strong className="capitalize text-foreground">{roleKey}</strong>:
+                          </span>
+                          <div className="flex flex-wrap gap-2">
+                            {getAvailableTransitions(PAGE_WORKFLOW, homePage.status, permissions).map(
+                              (rule) => (
+                                <Button
+                                  key={rule.to}
+                                  variant={rule.to === 'published' ? 'brand' : 'outline'}
+                                  size="xs"
+                                  onClick={() => void transitionPage(homePage.id, rule.to)}
+                                >
+                                  {rule.label}
+                                </Button>
+                              )
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+
+                  {/* Pending Reviews Card */}
+                  <Card>
+                    <CardHeader className="pb-3">
+                      <div className="flex items-center justify-between">
+                        <CardTitle>Pending Reviews</CardTitle>
+                        <Badge variant={pendingReviewPages.length > 0 ? 'review' : 'secondary'}>
+                          {pendingReviewPages.length} awaiting
+                        </Badge>
+                      </div>
+                    </CardHeader>
+                    <CardContent>
+                      {pendingReviewPages.length === 0 ? (
+                        <p className="text-xs text-muted-foreground py-3">
+                          No pages are currently awaiting review. Editors can submit drafts from the Pages &amp; Sections Builder.
+                        </p>
+                      ) : (
+                        <div className="flex flex-col divide-y divide-border">
+                          {pendingReviewPages.map((page) => {
+                            const rules = getAvailableTransitions(
+                              PAGE_WORKFLOW,
+                              page.status,
+                              permissions
+                            );
+                            return (
+                              <div
+                                key={page.id}
+                                className="py-3 flex flex-wrap items-center justify-between gap-2"
+                              >
+                                <div>
+                                  <div className="text-xs font-medium text-foreground">
+                                    {page.title}
+                                  </div>
+                                  <div className="font-mono text-[10px] text-muted-foreground">
+                                    /{page.slug || ''} · updated by {page.updatedBy || 'team'}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  {rules.map((r) => (
+                                    <Button
+                                      key={r.to}
+                                      variant={r.to === 'draft' ? 'outline' : 'brand'}
+                                      size="xs"
+                                      onClick={() => void transitionPage(page.id, r.to)}
+                                    >
+                                      {r.label}
+                                    </Button>
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+
+                  {/* Recent Activity Card */}
+                  <Card>
+                    <CardHeader className="pb-3 flex-row items-center justify-between">
+                      <CardTitle>Recent Activity</CardTitle>
+                      {can('audit:read') && (
+                        <Button variant="ghost" size="xs" onClick={() => setTab('audit')}>
+                          View Full Log
+                        </Button>
+                      )}
+                    </CardHeader>
+                    <CardContent>
+                      {auditLogs.length === 0 ? (
+                        <p className="text-xs text-muted-foreground py-2">
+                          No audit events recorded yet.
+                        </p>
+                      ) : (
+                        <div className="flex flex-col divide-y divide-border">
+                          {auditLogs.slice(0, 5).map((log) => (
+                            <div
+                              key={log.id}
+                              className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <Badge variant="secondary" className="font-mono text-[10px] mr-2">
+                                  {log.action}
+                                </Badge>
+                                <span className="text-foreground">{log.summary}</span>
+                              </div>
+                              <span className="font-mono text-[10px] text-muted-foreground shrink-0">
+                                {log.actorEmail}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                </div>
+
+                {/* Right Column (1/3) */}
+                <div className="flex flex-col gap-5">
+                  {/* Domain Status Card (Honest Values) */}
+                  <Card>
+                    <CardHeader className="pb-3">
+                      <CardTitle className="flex items-center gap-2">
+                        <Globe className="h-4 w-4 text-client-brand" aria-hidden="true" />
+                        Domain &amp; Routing
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">Public Path</span>
+                        <span className="font-mono text-foreground">/sites/{site.slug}</span>
+                      </div>
+                      <Separator />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">Custom Domain</span>
+                        <span className="font-mono text-foreground truncate max-w-[160px]">
+                          {site.domains[0] || 'Not configured'}
+                        </span>
+                      </div>
+                      <Separator />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">Theme Pack</span>
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {site.themeId}
+                        </Badge>
+                      </div>
+                    </CardContent>
+                  </Card>
+
+                  {/* Website Health Card (Real Computed Checks) */}
+                  <Card>
+                    <CardHeader className="pb-3">
+                      <div className="flex items-center justify-between">
+                        <CardTitle>Website Readiness</CardTitle>
+                        <Badge variant={healthScore === healthChecks.length ? 'published' : 'warning'}>
+                          {healthScore} / {healthChecks.length}
+                        </Badge>
+                      </div>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-2.5 text-xs">
+                      {healthChecks.map((check) => (
+                        <div key={check.label} className="flex items-center gap-2">
+                          <CheckCircle2
+                            className={`h-4 w-4 shrink-0 ${
+                              check.ok ? 'text-status-published-text' : 'text-muted-foreground/40'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span className={check.ok ? 'text-foreground' : 'text-muted-foreground'}>
+                            {check.label}
+                          </span>
+                        </div>
+                      ))}
+                    </CardContent>
+                  </Card>
+
+                  {/* Quick Actions Card */}
+                  <Card>
+                    <CardHeader className="pb-3">
+                      <CardTitle>Quick Actions</CardTitle>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-2">
+                      {can('pages:read') && (
+                        <Button variant="brand" size="sm" className="justify-start" onClick={() => setTab('pages')}>
+                          <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                          Edit Pages &amp; Sections
+                        </Button>
+                      )}
+                      {can('site:theme') && (
+                        <Button variant="outline" size="sm" className="justify-start" onClick={() => setTab('theme')}>
+                          <Palette className="h-3.5 w-3.5" aria-hidden="true" />
+                          Customize Theme Colors
+                        </Button>
+                      )}
+                      {can('inquiries:read') && (
+                        <Button variant="outline" size="sm" className="justify-start" onClick={() => setTab('inquiries')}>
+                          <Inbox className="h-3.5 w-3.5" aria-hidden="true" />
+                          Review Inquiries ({inquiries.length})
+                        </Button>
+                      )}
+                      {can('users:manage') && (
+                        <Button variant="outline" size="sm" className="justify-start" onClick={() => setTab('team')}>
+                          <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+                          Manage Team &amp; RBAC
+                        </Button>
+                      )}
+                    </CardContent>
+                  </Card>
                 </div>
               </div>
             </div>
           )}
 
+          {/* TAB: Theme Studio */}
           {tab === 'theme' && (
-            <DynamicForm
-              title="Theme Studio"
-              description="Customize color tokens and radius preset using safe CSS variables."
-              schema={themeTokensSchema}
-              fieldMeta={themeTokensFieldMeta}
-              initialValues={site.theme}
-              submitLabel="Save Theme Tokens"
-              onSubmit={(data) => patchSite('theme', data)}
-            />
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Theme Studio</CardTitle>
+                <CardDescription>
+                  Customize color tokens and radius preset using safe CSS variables.
+                </CardDescription>
+              </CardHeader>
+              <Separator />
+              <CardContent className="p-5">
+                <DynamicForm
+                  schema={themeTokensSchema}
+                  fieldMeta={themeTokensFieldMeta}
+                  initialValues={site.theme}
+                  submitLabel="Save Theme Tokens"
+                  className="flex flex-col gap-5"
+                  onSubmit={(data) => patchSite('theme', data)}
+                />
+              </CardContent>
+            </Card>
           )}
 
+          {/* TAB: Brand, Navigation & SEO */}
           {tab === 'brand' && (
-            <div className="flex flex-col gap-6">
+            <Tabs defaultValue={can('site:settings') ? 'brand' : 'navigation'}>
+              <TabsList>
+                {can('site:settings') && <TabsTrigger value="brand">Brand Identity</TabsTrigger>}
+                {can('site:navigation') && <TabsTrigger value="navigation">Navigation &amp; Footer</TabsTrigger>}
+                {can('site:settings') && <TabsTrigger value="seo">Default SEO</TabsTrigger>}
+              </TabsList>
               {can('site:settings') && (
-                <DynamicForm
-                  title="Brand Identity & Contact Details"
-                  schema={siteBrandSchema}
-                  initialValues={site.brand}
-                  submitLabel="Save Brand Details"
-                  onSubmit={(data) => patchSite('brand', data)}
-                />
+                <TabsContent value="brand">
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="text-base">Brand Identity &amp; Contact Details</CardTitle>
+                    </CardHeader>
+                    <Separator />
+                    <CardContent className="p-5">
+                      <DynamicForm
+                        schema={siteBrandSchema}
+                        initialValues={site.brand}
+                        submitLabel="Save Brand Details"
+                        className="flex flex-col gap-5"
+                        onSubmit={(data) => patchSite('brand', data)}
+                      />
+                    </CardContent>
+                  </Card>
+                </TabsContent>
               )}
               {can('site:navigation') && (
-                <DynamicForm
-                  title="Header Navigation & Footer Groups"
-                  schema={siteNavigationSchema}
-                  initialValues={site.navigation}
-                  submitLabel="Save Navigation"
-                  onSubmit={(data) => patchSite('navigation', data)}
-                />
+                <TabsContent value="navigation">
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="text-base">Header Navigation &amp; Footer Groups</CardTitle>
+                    </CardHeader>
+                    <Separator />
+                    <CardContent className="p-5">
+                      <DynamicForm
+                        schema={siteNavigationSchema}
+                        initialValues={site.navigation}
+                        submitLabel="Save Navigation"
+                        className="flex flex-col gap-5"
+                        onSubmit={(data) => patchSite('navigation', data)}
+                      />
+                    </CardContent>
+                  </Card>
+                </TabsContent>
               )}
               {can('site:settings') && (
-                <DynamicForm
-                  title="Default SEO Metadata"
-                  schema={siteSeoSchema}
-                  initialValues={site.seo}
-                  submitLabel="Save SEO Settings"
-                  onSubmit={(data) => patchSite('seo', data)}
-                />
+                <TabsContent value="seo">
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="text-base">Default SEO Metadata</CardTitle>
+                    </CardHeader>
+                    <Separator />
+                    <CardContent className="p-5">
+                      <DynamicForm
+                        schema={siteSeoSchema}
+                        initialValues={site.seo}
+                        submitLabel="Save SEO Settings"
+                        className="flex flex-col gap-5"
+                        onSubmit={(data) => patchSite('seo', data)}
+                      />
+                    </CardContent>
+                  </Card>
+                </TabsContent>
               )}
-            </div>
+            </Tabs>
           )}
 
-          {tab === 'pages' && homePage && (
-            <div className="flex flex-col gap-6">
-              <div className="rounded-lg border border-slate-200 bg-white p-5 flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-lg font-semibold">{homePage.title} Page</h2>
-                    <span className="rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 font-mono text-xs text-blue-800 uppercase">
-                      {homePage.status}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Edits save as drafts first. Publishing pushes them to the live site.
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {getAvailableTransitions(PAGE_WORKFLOW, homePage.status, permissions).map(
-                    (rule) => (
-                      <button
-                        key={rule.to}
-                        type="button"
-                        onClick={() =>
-                          pageAction(
-                            {
-                              action: 'transition_page',
-                              pageId: homePage.id,
-                              targetState: rule.to,
-                            },
-                            `Page moved to "${rule.to}".`
-                          )
-                        }
-                        className="rounded bg-[#0037B0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
-                      >
-                        {rule.label}
-                      </button>
-                    )
-                  )}
-                </div>
-              </div>
-
-              {selectedSection ? (
-                (() => {
-                  const def = corporateB2bTheme.sections.find(
-                    (s) => s.slug === selectedSection.templateSlug
-                  );
-                  if (!def) return null;
-                  return (
-                    <DynamicForm
-                      title={`Edit Section: ${def.label}`}
-                      schema={def.schema}
-                      fieldMeta={def.fieldMeta}
-                      initialValues={selectedSection.draftContent}
-                      submitLabel="Save Draft"
-                      onCancel={() => setSelectedSection(null)}
-                      onSubmit={(draftContent) =>
-                        pageAction(
-                          {
-                            action: 'update_section',
-                            sectionId: selectedSection.id,
-                            templateSlug: selectedSection.templateSlug,
-                            themeId: site.themeId,
-                            draftContent,
-                          },
-                          `Saved draft for "${def.label}".`
-                        )
-                      }
-                    />
-                  );
-                })()
-              ) : (
-                <div className="flex flex-col gap-3">
-                  {homePage.sections.map((sec) => {
-                    const def = corporateB2bTheme.sections.find(
-                      (s) => s.slug === sec.templateSlug
-                    );
-                    return (
-                      <div
-                        key={sec.id}
-                        className="rounded-lg border border-slate-200 bg-white p-4 flex flex-wrap items-center justify-between gap-4"
-                      >
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-xs text-slate-400">
-                              #{sec.order + 1}
-                            </span>
-                            <span className="font-semibold text-sm">
-                              {def?.label ?? sec.templateSlug}
-                            </span>
-                            <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-600">
-                              {sec.config.surface ?? 'light'}
-                            </span>
-                          </div>
-                          <p className="text-xs text-slate-500 mt-0.5">{def?.description}</p>
-                        </div>
-                        {can('pages:write') && (
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedSection(sec)}
-                              className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium hover:border-blue-700"
-                            >
-                              Edit Content
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                pageAction(
-                                  {
-                                    action: 'update_section',
-                                    sectionId: sec.id,
-                                    templateSlug: sec.templateSlug,
-                                    themeId: site.themeId,
-                                    surface: sec.config.surface === 'dark' ? 'light' : 'dark',
-                                  },
-                                  'Toggled surface.'
-                                )
-                              }
-                              className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-50"
-                            >
-                              Flip Surface
-                            </button>
-                            <button
-                              type="button"
-                              aria-label="Delete section"
-                              onClick={() =>
-                                pageAction(
-                                  { action: 'delete_section', sectionId: sec.id },
-                                  'Section removed.'
-                                )
-                              }
-                              className="p-1.5 rounded text-red-600 hover:bg-red-50"
-                            >
-                              <Trash2 className="h-4 w-4" aria-hidden="true" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                  {can('pages:write') && (
-                    <div className="rounded-lg border border-dashed border-slate-300 bg-white p-4 flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-semibold text-slate-600 mr-2">
-                        Add Section:
-                      </span>
-                      {corporateB2bTheme.sections.map((def) => (
-                        <button
-                          key={def.slug}
-                          type="button"
-                          onClick={() =>
-                            pageAction(
-                              {
-                                action: 'add_section',
-                                pageId: homePage.id,
-                                templateSlug: def.slug,
-                                themeId: site.themeId,
-                              },
-                              `Added "${def.label}".`
-                            )
-                          }
-                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-medium hover:border-blue-700"
-                        >
-                          <Plus className="h-3 w-3" aria-hidden="true" />
-                          {def.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
+          {/* TAB: Dynamic Collections */}
           {tab === 'collections' && (
-            <div className="flex flex-col gap-6">
+            <div className="flex flex-col gap-5">
               {collections.length === 0 && (
-                <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-                  No collections defined for this website yet.
-                </div>
+                <Card>
+                  <CardContent className="p-10 text-center text-xs text-muted-foreground">
+                    No collections defined for this website yet.
+                  </CardContent>
+                </Card>
               )}
               {collections.map((col) => {
                 const { schema, fieldMeta } = buildZodFromFieldSpecs(col.fields);
                 return (
-                  <div
-                    key={col.id}
-                    className="rounded-lg border border-slate-200 bg-white p-6 flex flex-col gap-5"
-                  >
-                    <div>
-                      <h2 className="text-lg font-semibold">{col.name}</h2>
-                      <p className="text-sm text-slate-500">{col.description}</p>
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      {col.items.map((item) => (
-                        <div
-                          key={item.id}
-                          className="rounded border border-slate-200 bg-slate-50 p-3 flex items-start justify-between gap-2 text-xs"
-                        >
-                          <pre className="whitespace-pre-wrap font-mono text-slate-700 overflow-hidden">
-                            {JSON.stringify(item.data, null, 2)}
-                          </pre>
-                          {can('collections:delete') && (
-                            <button
-                              type="button"
-                              aria-label="Delete item"
-                              onClick={async () => {
-                                await fetch(`/api/admin/sites/${site.id}/collections`, {
-                                  method: 'POST',
-                                  headers: { 'Content-Type': 'application/json' },
-                                  body: JSON.stringify({
-                                    action: 'delete_item',
-                                    itemId: item.id,
-                                  }),
-                                });
-                                await refresh();
-                              }}
-                              className="p-1 text-red-600 hover:bg-red-50 rounded"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                    {can('collections:write') && (
-                      <DynamicForm
-                        title={`Add ${col.name} Record`}
-                        schema={schema}
-                        fieldMeta={fieldMeta}
-                        submitLabel="Add Record"
-                        onSubmit={async (data) => {
-                          const res = await fetch(`/api/admin/sites/${site.id}/collections`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                              action: 'add_item',
-                              collectionSlug: col.slug,
-                              data,
-                            }),
-                          });
-                          if (res.ok) {
-                            flash('ok', 'Record added.');
-                            await refresh();
-                          } else {
-                            flash('err', 'Failed to add record.');
-                          }
-                        }}
-                      />
-                    )}
-                  </div>
+                  <Card key={col.id}>
+                    <CardHeader>
+                      <CardTitle className="text-base">{col.name}</CardTitle>
+                      <CardDescription>{col.description}</CardDescription>
+                    </CardHeader>
+                    <Separator />
+                    <CardContent className="p-5 flex flex-col gap-5">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {col.items.map((item) => (
+                          <div
+                            key={item.id}
+                            className="rounded-md border border-border bg-muted/40 p-3 flex items-start justify-between gap-2 text-xs"
+                          >
+                            <pre className="whitespace-pre-wrap font-mono text-[11px] text-foreground overflow-hidden">
+                              {JSON.stringify(item.data, null, 2)}
+                            </pre>
+                            {can('collections:delete') && (
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label="Delete item"
+                                className="text-destructive hover:bg-status-suspended-bg"
+                                onClick={async () => {
+                                  await fetch(`/api/admin/sites/${site.id}/collections`, {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({
+                                      action: 'delete_item',
+                                      itemId: item.id,
+                                    }),
+                                  });
+                                  await refresh();
+                                }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </Button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                      {can('collections:write') && (
+                        <DynamicForm
+                          title={`Add ${col.name} Record`}
+                          schema={schema}
+                          fieldMeta={fieldMeta}
+                          submitLabel="Add Record"
+                          onSubmit={async (data) => {
+                            const res = await fetch(`/api/admin/sites/${site.id}/collections`, {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({
+                                action: 'add_item',
+                                collectionSlug: col.slug,
+                                data,
+                              }),
+                            });
+                            if (res.ok) {
+                              flash('ok', 'Record added.');
+                              await refresh();
+                            } else {
+                              flash('err', 'Failed to add record.');
+                            }
+                          }}
+                        />
+                      )}
+                    </CardContent>
+                  </Card>
                 );
               })}
             </div>
           )}
 
+          {/* TAB: Inquiries Pipeline (Workflow-Driven) */}
           {tab === 'inquiries' && (
             <div className="flex flex-col gap-3">
               {inquiries.length === 0 && (
-                <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-                  No inquiries received yet.
-                </div>
+                <Card>
+                  <CardContent className="p-10 text-center text-xs text-muted-foreground">
+                    No inquiries received yet.
+                  </CardContent>
+                </Card>
               )}
               {inquiries.map((inq) => (
-                <div
-                  key={inq.id}
-                  className="rounded-lg border border-slate-200 bg-white p-5 flex flex-col gap-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span className="font-semibold text-sm">{inq.fullName}</span>{' '}
-                      <span className="text-xs text-slate-500">
-                        ({inq.companyName} · {inq.email})
-                      </span>
+                <Card key={inq.id}>
+                  <CardContent className="p-5 flex flex-col gap-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-sm text-foreground">{inq.fullName}</span>{' '}
+                        <span className="text-xs text-muted-foreground">
+                          {inq.companyName} · {inq.email}
+                        </span>
+                      </div>
+                      <Badge
+                        variant={
+                          inq.status === 'new'
+                            ? 'brand'
+                            : inq.status === 'closed'
+                              ? 'draft'
+                              : 'review'
+                        }
+                        className="font-mono uppercase"
+                      >
+                        {inq.status}
+                      </Badge>
                     </div>
-                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-xs uppercase text-slate-700">
-                      {inq.status}
-                    </span>
-                  </div>
-                  <p className="text-sm text-slate-600">{inq.projectDetails}</p>
-                  <div className="flex flex-wrap gap-2">
-                    {getAvailableTransitions(INQUIRY_WORKFLOW, inq.status, permissions).map(
-                      (rule) => (
-                        <button
-                          key={rule.to}
-                          type="button"
-                          onClick={async () => {
-                            const res = await fetch(`/api/admin/sites/${site.id}/inquiries`, {
-                              method: 'PATCH',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({
-                                inquiryId: inq.id,
-                                targetState: rule.to,
-                              }),
-                            });
-                            if (res.ok) {
-                              flash('ok', `Lead moved to "${rule.to}".`);
-                              await refresh();
-                            }
-                          }}
-                          className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium hover:border-blue-700"
-                        >
-                          {rule.label}
-                        </button>
-                      )
-                    )}
-                  </div>
-                </div>
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      {inq.projectDetails}
+                    </p>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {getAvailableTransitions(INQUIRY_WORKFLOW, inq.status, permissions).map(
+                        (rule) => (
+                          <Button
+                            key={rule.to}
+                            variant={rule.to === 'closed' ? 'outline' : 'secondary'}
+                            size="xs"
+                            onClick={async () => {
+                              const res = await fetch(`/api/admin/sites/${site.id}/inquiries`, {
+                                method: 'PATCH',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                  inquiryId: inq.id,
+                                  targetState: rule.to,
+                                }),
+                              });
+                              if (res.ok) {
+                                flash('ok', `Lead moved to "${rule.to}".`);
+                                await refresh();
+                              }
+                            }}
+                          >
+                            {rule.label}
+                          </Button>
+                        )
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
               ))}
             </div>
           )}
 
+          {/* TAB: Team & RBAC (Zod-Form + shadcn PermissionMatrix) */}
           {tab === 'team' && (
-            <div className="flex flex-col gap-6">
-              <div className="rounded-lg border border-slate-200 bg-white p-6 flex flex-col gap-3">
-                <h2 className="text-base font-semibold">Team Members</h2>
-                {members.map((m) => (
-                  <div
-                    key={m.id}
-                    className="flex items-center justify-between border-b border-slate-100 pb-2 text-sm"
-                  >
-                    <div>
-                      <span className="font-medium">{m.user.name}</span>{' '}
-                      <span className="text-slate-500">({m.user.email})</span>
-                    </div>
-                    <span className="rounded bg-blue-50 px-2 py-0.5 font-mono text-xs uppercase text-blue-800">
-                      {m.roleKey}
-                    </span>
-                  </div>
-                ))}
-              </div>
+            <div className="flex flex-col gap-5">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">Team Members</CardTitle>
+                  <CardDescription>
+                    Effective permissions are clamped to this website&apos;s platform ceiling.
+                  </CardDescription>
+                </CardHeader>
+                <Separator />
+                <CardContent className="p-0">
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="hover:bg-transparent">
+                        <TableHead>Member</TableHead>
+                        <TableHead>Email</TableHead>
+                        <TableHead>Role</TableHead>
+                        <TableHead>Custom Perms</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {members.map((m) => (
+                        <TableRow key={m.id}>
+                          <TableCell className="text-xs font-medium">{m.user.name}</TableCell>
+                          <TableCell className="font-mono text-xs text-muted-foreground">
+                            {m.user.email}
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="brand" className="font-mono uppercase">
+                              {m.roleKey}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="font-mono text-xs text-muted-foreground">
+                            {m.customPermissions?.length ?? 0}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
 
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const res = await fetch(`/api/admin/sites/${site.id}/members`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(invite),
-                  });
-                  const json = (await res.json()) as { ok?: boolean; message?: string };
-                  if (!res.ok || !json.ok) {
-                    flash('err', json.message || 'Could not assign member.');
-                    return;
-                  }
-                  flash('ok', `Assigned ${invite.roleKey} to ${invite.email}.`);
-                  setInvite({
-                    email: '',
-                    name: '',
-                    password: '',
-                    roleKey: 'editor',
-                    customPermissions: [],
-                  });
-                  await refresh();
-                }}
-                className="rounded-lg border border-slate-200 bg-white p-6 grid grid-cols-1 sm:grid-cols-2 gap-4"
-              >
-                <h3 className="sm:col-span-2 text-base font-semibold">Add / Assign Member</h3>
-                <input
-                  required
-                  placeholder="Full Name"
-                  value={invite.name}
-                  onChange={(e) => setInvite({ ...invite, name: e.target.value })}
-                  className="rounded border border-slate-300 px-3 py-2 text-sm"
-                />
-                <input
-                  required
-                  type="email"
-                  placeholder="Email"
-                  value={invite.email}
-                  onChange={(e) => setInvite({ ...invite, email: e.target.value })}
-                  className="rounded border border-slate-300 px-3 py-2 text-sm"
-                />
-                <input
-                  required
-                  type="password"
-                  placeholder="Initial password (min 8 chars)"
-                  value={invite.password}
-                  onChange={(e) => setInvite({ ...invite, password: e.target.value })}
-                  className="rounded border border-slate-300 px-3 py-2 text-sm"
-                />
-                <select
-                  value={invite.roleKey}
-                  onChange={(e) =>
-                    setInvite({ ...invite, roleKey: e.target.value as SystemRoleKey })
-                  }
-                  className="rounded border border-slate-300 px-3 py-2 text-sm"
-                >
-                  {SYSTEM_ROLE_KEYS.map((role) => (
-                    <option key={role} value={role}>
-                      {role} — {ROLE_DESCRIPTIONS[role]}
-                    </option>
-                  ))}
-                </select>
-                <div className="sm:col-span-2">
-                  <PermissionMatrix
-                    title="Extra Custom Permissions (clamped to allowed ceiling)"
-                    selected={invite.customPermissions}
-                    ceiling={isPlatformAdmin ? undefined : site.allowedPermissions}
-                    onChange={(customPermissions) =>
-                      setInvite({ ...invite, customPermissions })
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">Add / Assign Member</CardTitle>
+                  <CardDescription>
+                    Assign a role and optional custom permissions validated by Zod-Form.
+                  </CardDescription>
+                </CardHeader>
+                <Separator />
+                <CardContent className="p-5">
+                  <DynamicForm
+                    schema={inviteMemberSchema}
+                    fieldMeta={inviteMemberFieldMeta}
+                    initialValues={{ roleKey: 'editor' }}
+                    submitting={inviting}
+                    submitLabel="Save Member Role"
+                    className="flex flex-col gap-5"
+                    extraContent={
+                      <div className="pt-2 border-t border-border">
+                        <PermissionMatrix
+                          title="Extra Custom Permissions (clamped to allowed ceiling)"
+                          selected={customPerms}
+                          ceiling={isPlatformAdmin ? undefined : site.allowedPermissions}
+                          onChange={setCustomPerms}
+                        />
+                      </div>
                     }
+                    onSubmit={async (values) => {
+                      setInviting(true);
+                      try {
+                        const res = await fetch(`/api/admin/sites/${site.id}/members`, {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({
+                            ...values,
+                            customPermissions: customPerms,
+                          }),
+                        });
+                        const json = (await res.json()) as { ok?: boolean; message?: string };
+                        if (!res.ok || !json.ok) {
+                          flash('err', json.message || 'Could not assign member.');
+                          return;
+                        }
+                        flash('ok', `Assigned ${values.roleKey} to ${values.email}.`);
+                        setCustomPerms([]);
+                        await refresh();
+                      } finally {
+                        setInviting(false);
+                      }
+                    }}
                   />
-                </div>
-                <div className="sm:col-span-2 flex justify-end">
-                  <button
-                    type="submit"
-                    className="rounded bg-[#0037B0] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
-                  >
-                    Save Member Role
-                  </button>
-                </div>
-              </form>
+                </CardContent>
+              </Card>
             </div>
           )}
 
+          {/* TAB: Audit Log */}
           {tab === 'audit' && (
-            <div className="rounded-lg border border-slate-200 bg-white divide-y divide-slate-100">
-              {auditLogs.length === 0 && (
-                <div className="p-6 text-sm text-slate-500">No audit events yet.</div>
-              )}
-              {auditLogs.map((log) => (
-                <div
-                  key={log.id}
-                  className="p-4 flex flex-wrap items-center justify-between gap-2 text-sm"
-                >
-                  <div>
-                    <span className="font-mono text-xs text-blue-700 mr-2">
-                      {log.action}
-                    </span>
-                    <span>{log.summary}</span>
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Audit Log</CardTitle>
+                <CardDescription>
+                  Immutable record of content, workflow, RBAC, and settings changes.
+                </CardDescription>
+              </CardHeader>
+              <Separator />
+              <CardContent className="p-0">
+                {auditLogs.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-muted-foreground">
+                    No audit events yet.
                   </div>
-                  <div className="text-xs text-slate-500 font-mono">
-                    {log.actorEmail} · {new Date(log.createdAt).toLocaleString()}
-                  </div>
-                </div>
-              ))}
-            </div>
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="hover:bg-transparent">
+                        <TableHead>Action</TableHead>
+                        <TableHead>Summary</TableHead>
+                        <TableHead>Actor</TableHead>
+                        <TableHead>Timestamp</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {auditLogs.map((log) => (
+                        <TableRow key={log.id}>
+                          <TableCell>
+                            <Badge variant="secondary" className="font-mono text-[10px]">
+                              {log.action}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-xs text-foreground">{log.summary}</TableCell>
+                          <TableCell className="font-mono text-xs text-muted-foreground">
+                            {log.actorEmail}
+                          </TableCell>
+                          <TableCell className="font-mono text-[11px] text-muted-foreground whitespace-nowrap">
+                            {new Date(log.createdAt).toLocaleString()}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                )}
+              </CardContent>
+            </Card>
           )}
-        </div>
-      </main>
+        </main>
+      </div>
     </div>
   );
 }

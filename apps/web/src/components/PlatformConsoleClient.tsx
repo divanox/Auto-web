@@ -2,23 +2,64 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
-  Crown,
+  AlertTriangle,
   ExternalLink,
   Globe,
   LayoutGrid,
   LogOut,
+  PauseCircle,
+  PlayCircle,
   Plus,
+  Search,
   Settings2,
+  Shield,
 } from 'lucide-react';
+import { z } from 'zod';
 import {
   PERMISSIONS,
-  SYSTEM_ROLE_KEYS,
   type Permission,
   type SiteRecord,
 } from '@autoweb/core';
+import { DynamicForm } from '@autoweb/form-engine';
+import { SITE_WORKFLOW, getAvailableTransitions } from '@autoweb/workflow';
 import { PermissionMatrix } from '@/components/PermissionMatrix';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  SheetContent,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Separator } from '@/components/ui/separator';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { PALETTE_PRESETS, SITE_TEMPLATES, getPaletteById } from '@/lib/templates';
 
 type PlatformTab = 'sites' | 'templates' | 'create';
@@ -26,6 +67,73 @@ type PlatformTab = 'sites' | 'templates' | 'create';
 interface PlatformSiteRow {
   site: SiteRecord;
   memberCount: number;
+}
+
+const createSiteFormSchema = z.object({
+  brandName: z.string().trim().min(2, 'Brand name is required.'),
+  slug: z
+    .string()
+    .trim()
+    .min(2, 'Slug is required.')
+    .regex(/^[a-z0-9-]+$/, 'Use lowercase letters, numbers, and hyphens only.'),
+  domain: z.string().trim().optional(),
+  tagline: z.string().trim().optional(),
+  ownerName: z.string().trim().optional(),
+  ownerEmail: z.string().trim().email('Enter a valid email.').optional().or(z.literal('')),
+  ownerPassword: z
+    .string()
+    .min(8, 'Password must be at least 8 characters.')
+    .optional()
+    .or(z.literal('')),
+});
+
+const createSiteFieldMeta = {
+  brandName: {
+    label: 'Client Brand Name',
+    placeholder: 'e.g. Northwind Advisory',
+  },
+  slug: {
+    label: 'URL Slug',
+    placeholder: 'e.g. northwind-advisory',
+    description: 'Accessible at /sites/<slug>',
+  },
+  domain: {
+    label: 'Custom Domain (optional)',
+    placeholder: 'e.g. northwind.com',
+  },
+  tagline: {
+    label: 'Tagline (optional)',
+    placeholder: 'Short positioning tagline',
+  },
+  ownerName: {
+    label: 'Client Owner Name (optional)',
+    placeholder: 'Full name',
+  },
+  ownerEmail: {
+    label: 'Client Owner Email (optional)',
+    widget: 'email' as const,
+    placeholder: 'owner@client.com',
+  },
+  ownerPassword: {
+    label: 'Initial Owner Password (optional)',
+    widget: 'password' as const,
+    placeholder: 'Minimum 8 characters',
+    colSpan: 2 as const,
+    description: 'If provided with Owner Email, creates an isolated owner account for this website.',
+  },
+};
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'SW';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
+function formatDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 export function PlatformConsoleClient({
@@ -39,32 +147,32 @@ export function PlatformConsoleClient({
   const [tab, setTab] = useState<PlatformTab>('sites');
   const [rows, setRows] = useState<PlatformSiteRow[]>(initialSites);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
-  const [editingSiteId, setEditingSiteId] = useState<string | null>(null);
-  const [entitlementDraft, setEntitlementDraft] = useState<Permission[]>([]);
 
-  const [newTenant, setNewTenant] = useState<{
-    brandName: string;
-    slug: string;
-    domain: string;
-    tagline: string;
-    templateId: string;
-    paletteId: string;
-    ownerName: string;
-    ownerEmail: string;
-    ownerPassword: string;
-    allowedPermissions: Permission[];
-  }>({
-    brandName: '',
-    slug: '',
-    domain: '',
-    tagline: '',
-    templateId: SITE_TEMPLATES[0].id,
-    paletteId: SITE_TEMPLATES[0].recommendedPaletteId,
-    ownerName: '',
-    ownerEmail: '',
-    ownerPassword: '',
-    allowedPermissions: [...SITE_TEMPLATES[0].defaultPermissions],
-  });
+  // Filters
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
+  const [themeFilter, setThemeFilter] = useState<string>('all');
+
+  // Permissions Sheet drawer
+  const [drawerSite, setDrawerSite] = useState<SiteRecord | null>(null);
+  const [entitlementDraft, setEntitlementDraft] = useState<Permission[]>([]);
+  const [savingEntitlements, setSavingEntitlements] = useState(false);
+
+  // Workflow Confirm Dialog (Suspend / Reactivate)
+  const [pendingTransition, setPendingTransition] = useState<{
+    site: SiteRecord;
+    targetState: 'active' | 'suspended';
+    label: string;
+  } | null>(null);
+  const [transitioning, setTransitioning] = useState(false);
+
+  // Create Website wizard selections
+  const [selectedTemplateId, setSelectedTemplateId] = useState(SITE_TEMPLATES[0].id);
+  const [selectedPaletteId, setSelectedPaletteId] = useState(SITE_TEMPLATES[0].recommendedPaletteId);
+  const [allowedPermissions, setAllowedPermissions] = useState<Permission[]>([
+    ...SITE_TEMPLATES[0].defaultPermissions,
+  ]);
+  const [creating, setCreating] = useState(false);
 
   const flash = (kind: 'ok' | 'err', text: string) => {
     setToast({ kind, text });
@@ -85,303 +193,474 @@ export function PlatformConsoleClient({
     router.refresh();
   }
 
-  const navItems: Array<{ id: PlatformTab; label: string; icon: typeof Globe }> = [
-    { id: 'sites', label: 'Client Websites', icon: Globe },
-    { id: 'templates', label: 'Template Gallery', icon: LayoutGrid },
+  const activeCount = useMemo(
+    () => rows.filter((r) => r.site.status !== 'suspended').length,
+    [rows]
+  );
+  const suspendedCount = useMemo(
+    () => rows.filter((r) => r.site.status === 'suspended').length,
+    [rows]
+  );
+  const uniqueThemes = useMemo(
+    () => Array.from(new Set(rows.map((r) => r.site.themeId))),
+    [rows]
+  );
+
+  const filteredRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return rows.filter(({ site }) => {
+      const st = site.status === 'suspended' ? 'suspended' : 'active';
+      const matchSearch =
+        !q ||
+        site.brand.shortName.toLowerCase().includes(q) ||
+        site.brand.legalName.toLowerCase().includes(q) ||
+        site.slug.toLowerCase().includes(q) ||
+        site.domains.some((d) => d.toLowerCase().includes(q));
+      const matchStatus = statusFilter === 'all' || st === statusFilter;
+      const matchTheme = themeFilter === 'all' || site.themeId === themeFilter;
+      return matchSearch && matchStatus && matchTheme;
+    });
+  }, [rows, searchQuery, statusFilter, themeFilter]);
+
+  function resetFilters() {
+    setSearchQuery('');
+    setStatusFilter('all');
+    setThemeFilter('all');
+  }
+
+  async function saveEntitlements() {
+    if (!drawerSite) return;
+    setSavingEntitlements(true);
+    try {
+      const res = await fetch(`/api/platform/sites/${drawerSite.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allowedPermissions: entitlementDraft }),
+      });
+      if (res.ok) {
+        flash('ok', `Updated module entitlements for ${drawerSite.brand.shortName}.`);
+        setDrawerSite(null);
+        await reload();
+      } else {
+        const json = (await res.json()) as { message?: string };
+        flash('err', json.message || 'Select at least one permission.');
+      }
+    } finally {
+      setSavingEntitlements(false);
+    }
+  }
+
+  async function executeSiteTransition() {
+    if (!pendingTransition) return;
+    setTransitioning(true);
+    try {
+      const { site, targetState } = pendingTransition;
+      const res = await fetch(`/api/platform/sites/${site.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: targetState }),
+      });
+      if (res.ok) {
+        flash('ok', `${site.brand.shortName} moved to ${targetState}.`);
+        setPendingTransition(null);
+        await reload();
+      } else {
+        const json = (await res.json()) as { message?: string };
+        flash('err', json.message || 'Failed to update website status.');
+      }
+    } finally {
+      setTransitioning(false);
+    }
+  }
+
+  const navItems: Array<{ id: PlatformTab; label: string; icon: typeof Globe; count?: number }> = [
+    { id: 'sites', label: 'Client Websites', icon: Globe, count: rows.length },
+    { id: 'templates', label: 'Template Gallery', icon: LayoutGrid, count: SITE_TEMPLATES.length },
     { id: 'create', label: 'Create Website', icon: Plus },
   ];
 
+  const activeTemplate = SITE_TEMPLATES.find((t) => t.id === selectedTemplateId) ?? SITE_TEMPLATES[0];
+
   return (
-    <div className="min-h-screen flex bg-slate-50 text-slate-900">
-      {/* Platform-ONLY Sidebar (zero tenant tabs mixed in) */}
-      <aside className="w-64 shrink-0 bg-[#0B1326] text-[#DAE2FD] flex flex-col border-r border-[#434655]">
-        <div className="p-5 border-b border-[#434655] flex flex-col gap-1">
-          <div className="inline-flex items-center gap-2 text-[#FBA31D]">
-            <Crown className="h-4 w-4" aria-hidden="true" />
-            <span className="font-mono text-[11px] uppercase tracking-widest font-semibold">
-              Auto-web Platform
-            </span>
+    <div className="min-h-screen flex bg-background text-foreground">
+      {/* World 1 — Dark Slate Platform Command Center Sidebar */}
+      <aside className="w-60 shrink-0 bg-admin-sidebar text-on-admin-sidebar flex flex-col border-r border-slate-800">
+        <div className="h-14 px-4 border-b border-slate-800 flex items-center gap-2.5">
+          <div className="h-7 w-7 rounded-md bg-admin-accent text-slate-950 font-mono text-[11px] font-semibold flex items-center justify-center shrink-0">
+            SA
           </div>
-          <span className="text-xs text-[#C4C5D7]">Super-Admin Console</span>
+          <div className="min-w-0">
+            <div className="text-sm font-semibold tracking-tight leading-none truncate">
+              Auto-web
+            </div>
+            <div className="font-mono text-[10px] uppercase tracking-wider text-admin-sidebar-muted mt-1">
+              Platform Console
+            </div>
+          </div>
         </div>
 
-        <nav className="flex-1 p-3 flex flex-col gap-1">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className={`flex items-center gap-2.5 rounded px-3 py-2 text-sm font-medium text-left transition-colors ${
-                  active
-                    ? 'bg-[#0037B0] text-white'
-                    : 'text-[#C4C5D7] hover:bg-[#171F33] hover:text-white'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+        <nav className="flex-1 py-4 flex flex-col gap-5" aria-label="Platform navigation">
+          <div className="flex flex-col gap-0.5">
+            <div className="px-4 pb-1.5 font-mono text-[10px] uppercase tracking-widest text-admin-sidebar-muted">
+              Workspace
+            </div>
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={`flex items-center justify-between gap-2 px-4 py-2 text-xs font-medium text-left transition-colors border-l-2 ${
+                    active
+                      ? 'border-admin-accent bg-admin-sidebar-hover text-on-admin-sidebar'
+                      : 'border-transparent text-admin-sidebar-muted hover:bg-admin-sidebar-hover/60 hover:text-on-admin-sidebar'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.count !== undefined && (
+                    <span className="font-mono text-[10px] rounded px-1.5 py-0.5 bg-slate-800 text-slate-300">
+                      {item.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </nav>
 
-        <div className="p-4 border-t border-[#434655] flex flex-col gap-2 text-xs">
-          <div className="truncate text-[#C4C5D7]">{userEmail}</div>
-          <div className="font-mono uppercase text-[#B7C4FF]">Platform Super-Admin</div>
-          <button
-            type="button"
+        <div className="p-4 border-t border-slate-800 flex flex-col gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="h-7 w-7 rounded-full bg-admin-accent/20 text-admin-accent font-mono text-[10px] font-semibold flex items-center justify-center shrink-0">
+              {getInitials(userEmail)}
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-on-admin-sidebar truncate">
+                {userEmail}
+              </div>
+              <div className="font-mono text-[10px] uppercase text-admin-accent">
+                Super-Admin
+              </div>
+            </div>
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={logout}
-            className="mt-1 inline-flex items-center gap-1.5 text-slate-300 hover:text-white"
+            className="justify-start text-admin-sidebar-muted hover:bg-admin-sidebar-hover hover:text-on-admin-sidebar px-2"
           >
             <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
             Sign Out
-          </button>
+          </Button>
         </div>
       </aside>
 
-      {/* Main Platform Area */}
-      <main className="flex-1 min-w-0 flex flex-col">
-        <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <h1 className="text-lg font-semibold">
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="h-14 bg-card border-b border-border px-6 flex items-center justify-between gap-4 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <h1 className="text-base font-semibold tracking-tight truncate">
               {tab === 'sites' && 'Client Websites'}
               {tab === 'templates' && 'Template Gallery'}
-              {tab === 'create' && 'Create New Website'}
+              {tab === 'create' && 'Create Website'}
             </h1>
-            <span className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 font-mono text-[10px] uppercase text-amber-800">
-              Platform Console
-            </span>
+            <Badge variant="amber" className="font-mono uppercase hidden sm:inline-flex">
+              Super-Admin Console
+            </Badge>
           </div>
-
-          <button
-            type="button"
-            onClick={() => setTab('create')}
-            className="inline-flex items-center gap-1.5 rounded bg-[#0037B0] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
-          >
+          <Button size="sm" onClick={() => setTab('create')}>
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            New Website
-          </button>
+            Create Website
+          </Button>
         </header>
 
-        {toast && (
-          <div
-            role="status"
-            className={`mx-6 mt-4 rounded border px-4 py-2.5 text-sm ${
-              toast.kind === 'ok'
-                ? 'border-blue-300 bg-blue-50 text-blue-900'
-                : 'border-red-300 bg-red-50 text-red-800'
-            }`}
-          >
-            {toast.text}
-          </div>
-        )}
-
-        <div className="p-6 max-w-6xl w-full flex flex-col gap-6">
-          {/* KPIs */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            {[
-              { label: 'Client Websites', value: rows.length },
-              {
-                label: 'Active',
-                value: rows.filter((r) => r.site.status !== 'suspended').length,
-              },
-              { label: 'Templates', value: SITE_TEMPLATES.length },
-              { label: 'RBAC Roles', value: SYSTEM_ROLE_KEYS.length },
-            ].map((stat) => (
-              <div
-                key={stat.label}
-                className="rounded-lg border border-slate-200 bg-white p-5 flex flex-col gap-1"
-              >
-                <span className="text-xs font-medium text-slate-500 uppercase">
-                  {stat.label}
-                </span>
-                <span className="text-2xl font-bold text-slate-900">{stat.value}</span>
-              </div>
-            ))}
-          </div>
-
-          {/* Tab: Client Websites */}
-          {tab === 'sites' && (
-            <div className="rounded-lg border border-slate-200 bg-white p-6 flex flex-col gap-4">
-              <div>
-                <h2 className="text-base font-semibold">Provisioned Tenant Sites</h2>
-                <p className="text-sm text-slate-500">
-                  Manage which modules each client is allowed to access, suspend/reactivate, or open a site&apos;s dedicated Tenant Studio.
-                </p>
-              </div>
-
-              {rows.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-slate-300 p-10 text-center flex flex-col items-center gap-3">
-                  <p className="text-sm text-slate-600">No client websites yet.</p>
-                  <button
-                    type="button"
-                    onClick={() => setTab('templates')}
-                    className="rounded bg-[#0037B0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
-                  >
-                    Browse Templates
-                  </button>
-                </div>
-              ) : (
-                <div className="flex flex-col gap-3">
-                  {rows.map(({ site, memberCount }) => {
-                    const isSuspended = site.status === 'suspended';
-                    const allowedCount =
-                      site.allowedPermissions?.length ?? PERMISSIONS.length;
-                    const editingThis = editingSiteId === site.id;
-
-                    return (
-                      <div
-                        key={site.id}
-                        className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 flex flex-col gap-3"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-semibold text-sm text-slate-900">
-                                {site.brand.shortName}
-                              </span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 font-mono text-[10px] uppercase ${
-                                  isSuspended
-                                    ? 'bg-red-100 text-red-800'
-                                    : 'bg-emerald-100 text-emerald-800'
-                                }`}
-                              >
-                                {isSuspended ? 'suspended' : 'active'}
-                              </span>
-                              <span className="font-mono text-[11px] text-slate-500">
-                                {allowedCount}/{PERMISSIONS.length} perms · {memberCount}{' '}
-                                {memberCount === 1 ? 'member' : 'members'}
-                              </span>
-                            </div>
-                            <p className="font-mono text-xs text-slate-500 mt-0.5 truncate">
-                              /sites/{site.slug} · domains:{' '}
-                              {site.domains.join(', ') || 'none'}
-                            </p>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Link
-                              href={`/admin/sites/${site.slug}`}
-                              className="inline-flex items-center gap-1.5 rounded bg-[#0037B0] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
-                            >
-                              <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
-                              Open Site Studio
-                            </Link>
-                            <a
-                              href={`/sites/${site.slug}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                            >
-                              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                              Live
-                            </a>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (editingThis) {
-                                  setEditingSiteId(null);
-                                } else {
-                                  setEditingSiteId(site.id);
-                                  setEntitlementDraft(
-                                    site.allowedPermissions ?? [...PERMISSIONS]
-                                  );
-                                }
-                              }}
-                              className="rounded border border-blue-300 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-900 hover:bg-blue-100"
-                            >
-                              {editingThis ? 'Close' : 'Permissions'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const nextStatus = isSuspended ? 'active' : 'suspended';
-                                const res = await fetch(`/api/platform/sites/${site.id}`, {
-                                  method: 'PATCH',
-                                  headers: { 'Content-Type': 'application/json' },
-                                  body: JSON.stringify({ status: nextStatus }),
-                                });
-                                if (res.ok) {
-                                  flash('ok', `${site.brand.shortName} set to ${nextStatus}.`);
-                                  await reload();
-                                } else {
-                                  flash('err', 'Failed to update status.');
-                                }
-                              }}
-                              className={`rounded px-2.5 py-1.5 text-xs font-medium ${
-                                isSuspended
-                                  ? 'bg-emerald-700 text-white hover:bg-emerald-800'
-                                  : 'border border-red-300 bg-white text-red-700 hover:bg-red-50'
-                              }`}
-                            >
-                              {isSuspended ? 'Reactivate' : 'Suspend'}
-                            </button>
-                          </div>
-                        </div>
-
-                        {editingThis && (
-                          <div className="pt-3 border-t border-slate-200 flex flex-col gap-4">
-                            <PermissionMatrix
-                              title={`Allowed Modules for ${site.brand.shortName}`}
-                              selected={entitlementDraft}
-                              onChange={setEntitlementDraft}
-                            />
-                            <div className="flex justify-end gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setEditingSiteId(null)}
-                                className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  const res = await fetch(`/api/platform/sites/${site.id}`, {
-                                    method: 'PATCH',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({
-                                      allowedPermissions: entitlementDraft,
-                                    }),
-                                  });
-                                  if (res.ok) {
-                                    flash('ok', `Updated permissions for ${site.brand.shortName}.`);
-                                    setEditingSiteId(null);
-                                    await reload();
-                                  } else {
-                                    flash('err', 'Select at least one permission.');
-                                  }
-                                }}
-                                className="rounded bg-[#0037B0] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
-                              >
-                                Save Ceiling
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+        <main className="flex-1 p-6 flex flex-col gap-5 max-w-7xl w-full mx-auto">
+          {toast && (
+            <div
+              role="status"
+              className={`rounded-md border px-4 py-2.5 text-xs font-medium ${
+                toast.kind === 'ok'
+                  ? 'border-blue-200 bg-client-brand-soft text-client-brand-foreground'
+                  : 'border-red-200 bg-status-suspended-bg text-status-suspended-text'
+              }`}
+            >
+              {toast.text}
             </div>
           )}
 
-          {/* Tab: Template Gallery */}
+          {/* 4-Card KPI Strip (Real DB Counts) */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {[
+              { label: 'Total Websites', value: rows.length, hint: 'Provisioned tenants' },
+              { label: 'Active Websites', value: activeCount, hint: 'Live & editable' },
+              { label: 'Suspended Websites', value: suspendedCount, hint: 'Blocked via workflow' },
+              { label: 'Available Templates', value: SITE_TEMPLATES.length, hint: 'Ready to provision' },
+            ].map((stat) => (
+              <Card key={stat.label}>
+                <CardContent className="p-4 flex flex-col gap-1">
+                  <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                    {stat.label}
+                  </span>
+                  <span className="text-2xl font-semibold tracking-tight text-foreground">
+                    {stat.value}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">{stat.hint}</span>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+
+          {/* TAB: Client Websites Table */}
+          {tab === 'sites' && (
+            <Card>
+              <CardHeader className="pb-4 gap-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <CardTitle>Provisioned Client Websites</CardTitle>
+                    <CardDescription className="mt-1">
+                      Control module entitlements, run lifecycle transitions, or launch a tenant&apos;s isolated Site Studio.
+                    </CardDescription>
+                  </div>
+                  <Badge variant="secondary" className="font-mono">
+                    Showing {filteredRows.length} of {rows.length}
+                  </Badge>
+                </div>
+
+                {/* Filter Toolbar */}
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="relative flex-1 min-w-[220px]">
+                    <Search
+                      className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2"
+                      aria-hidden="true"
+                    />
+                    <Input
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search by website name, slug, or custom domain..."
+                      className="pl-8 text-xs"
+                    />
+                  </div>
+                  <div className="w-40">
+                    <Select
+                      value={statusFilter}
+                      onValueChange={(v) => setStatusFilter(v as 'all' | 'active' | 'suspended')}
+                    >
+                      <SelectTrigger className="text-xs">
+                        <SelectValue placeholder="Status" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All Statuses</SelectItem>
+                        <SelectItem value="active">Active</SelectItem>
+                        <SelectItem value="suspended">Suspended</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="w-44">
+                    <Select value={themeFilter} onValueChange={setThemeFilter}>
+                      <SelectTrigger className="text-xs">
+                        <SelectValue placeholder="Theme" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All Themes</SelectItem>
+                        {uniqueThemes.map((t) => (
+                          <SelectItem key={t} value={t}>
+                            {t}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              </CardHeader>
+
+              <Separator />
+
+              <CardContent className="p-0">
+                {filteredRows.length === 0 ? (
+                  <div className="p-12 text-center flex flex-col items-center gap-3">
+                    <Globe className="h-8 w-8 text-muted-foreground/60" aria-hidden="true" />
+                    <div>
+                      <p className="text-sm font-medium text-foreground">
+                        {rows.length === 0
+                          ? 'No client websites provisioned yet'
+                          : 'No websites match your current filters'}
+                      </p>
+                      <p className="text-xs text-muted-foreground mt-1">
+                        {rows.length === 0
+                          ? 'Pick a starter template or launch a blank site to get started.'
+                          : 'Try clearing your search term or resetting the filter controls.'}
+                      </p>
+                    </div>
+                    {rows.length === 0 ? (
+                      <Button size="sm" onClick={() => setTab('templates')}>
+                        Browse Templates
+                      </Button>
+                    ) : (
+                      <Button variant="outline" size="sm" onClick={resetFilters}>
+                        Reset Filters
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="hover:bg-transparent">
+                        <TableHead>Website</TableHead>
+                        <TableHead>URL Slug</TableHead>
+                        <TableHead>Custom Domain</TableHead>
+                        <TableHead>Theme</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead>Modules</TableHead>
+                        <TableHead>Team</TableHead>
+                        <TableHead>Updated</TableHead>
+                        <TableHead className="text-right">Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredRows.map(({ site, memberCount }) => {
+                        const status = site.status === 'suspended' ? 'suspended' : 'active';
+                        const allowedCount =
+                          site.allowedPermissions?.length ?? PERMISSIONS.length;
+                        const transitions = getAvailableTransitions(
+                          SITE_WORKFLOW,
+                          status,
+                          PERMISSIONS
+                        );
+
+                        return (
+                          <TableRow key={site.id}>
+                            <TableCell>
+                              <div className="flex items-center gap-2.5">
+                                <div className="h-8 w-8 rounded-md bg-client-brand-soft text-client-brand font-semibold text-xs flex items-center justify-center shrink-0">
+                                  {getInitials(site.brand.shortName)}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="font-medium text-xs text-foreground truncate">
+                                    {site.brand.shortName}
+                                  </div>
+                                  <div className="text-[11px] text-muted-foreground truncate max-w-[180px]">
+                                    {site.brand.legalName}
+                                  </div>
+                                </div>
+                              </div>
+                            </TableCell>
+                            <TableCell className="font-mono text-xs text-muted-foreground">
+                              /sites/{site.slug}
+                            </TableCell>
+                            <TableCell className="font-mono text-xs text-foreground">
+                              {site.domains.length > 0 ? site.domains[0] : '—'}
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant="outline" className="font-mono text-[10px]">
+                                {site.themeId}
+                              </Badge>
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant={status === 'suspended' ? 'suspended' : 'published'}>
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    status === 'suspended' ? 'bg-status-suspended-text' : 'bg-status-published-text'
+                                  }`}
+                                />
+                                {status === 'suspended' ? 'Suspended' : 'Active'}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="font-mono text-xs text-foreground">
+                              {allowedCount} / {PERMISSIONS.length}
+                            </TableCell>
+                            <TableCell className="text-xs text-muted-foreground">
+                              {memberCount}
+                            </TableCell>
+                            <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                              {formatDate(site.updatedAt)}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <div className="inline-flex items-center justify-end gap-1">
+                                <Button variant="brand" size="xs" asChild>
+                                  <Link href={`/admin/sites/${site.slug}`}>
+                                    <Settings2 className="h-3 w-3" aria-hidden="true" />
+                                    Studio
+                                  </Link>
+                                </Button>
+                                <Button variant="outline" size="xs" asChild>
+                                  <a
+                                    href={`/sites/${site.slug}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                  >
+                                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                                    Live
+                                  </a>
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="icon-sm"
+                                  title="Module Permissions Ceiling"
+                                  aria-label={`Manage permissions for ${site.brand.shortName}`}
+                                  onClick={() => {
+                                    setDrawerSite(site);
+                                    setEntitlementDraft(
+                                      site.allowedPermissions ?? [...PERMISSIONS]
+                                    );
+                                  }}
+                                >
+                                  <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+                                </Button>
+                                {transitions.map((rule) => (
+                                  <Button
+                                    key={rule.to}
+                                    variant={rule.to === 'suspended' ? 'outline' : 'secondary'}
+                                    size="icon-sm"
+                                    title={rule.label}
+                                    aria-label={`${rule.label} ${site.brand.shortName}`}
+                                    onClick={() =>
+                                      setPendingTransition({
+                                        site,
+                                        targetState: rule.to,
+                                        label: rule.label,
+                                      })
+                                    }
+                                    className={
+                                      rule.to === 'suspended'
+                                        ? 'text-destructive hover:bg-status-suspended-bg'
+                                        : 'text-status-published-text hover:bg-status-published-bg'
+                                    }
+                                  >
+                                    {rule.to === 'suspended' ? (
+                                      <PauseCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                                    ) : (
+                                      <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                                    )}
+                                  </Button>
+                                ))}
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {/* TAB: Template Gallery */}
           {tab === 'templates' && (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {SITE_TEMPLATES.map((tpl) => {
                 const palette = getPaletteById(tpl.recommendedPaletteId);
                 return (
-                  <div
+                  <Card
                     key={tpl.id}
-                    className="rounded-lg border border-slate-200 bg-white overflow-hidden flex flex-col hover:border-[#0037B0] transition-colors"
+                    className="overflow-hidden flex flex-col hover:border-client-brand transition-colors"
                   >
                     <div
-                      className="h-32 p-3 flex flex-col justify-between border-b border-slate-200"
+                      className="h-28 p-3.5 flex flex-col justify-between border-b border-border"
                       style={{ backgroundColor: palette.tokens.surface }}
                     >
                       <div className="flex items-center justify-between">
@@ -406,246 +685,268 @@ export function PlatformConsoleClient({
                           />
                         </div>
                         <span
-                          className="h-9 rounded"
+                          className="h-8 rounded"
                           style={{ backgroundColor: palette.tokens.navy }}
-                        />
-                      </div>
-                      <div className="flex gap-1">
-                        <span
-                          className="h-1.5 w-6 rounded-full"
-                          style={{ backgroundColor: palette.tokens.accent }}
-                        />
-                        <span
-                          className="h-1.5 w-10 rounded-full"
-                          style={{ backgroundColor: palette.tokens.outline }}
                         />
                       </div>
                     </div>
 
-                    <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                    <CardContent className="p-4 flex-1 flex flex-col justify-between gap-3">
                       <div className="flex flex-col gap-1.5">
-                        <h3 className="font-semibold text-sm text-slate-900">{tpl.name}</h3>
-                        <span className="font-mono text-[10px] uppercase text-slate-500">
-                          {tpl.category} · {tpl.starterSections.length} sections
-                        </span>
-                        <p className="text-xs text-slate-600 leading-relaxed">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="font-semibold text-sm text-foreground">{tpl.name}</h3>
+                        </div>
+                        <div className="font-mono text-[10px] uppercase text-muted-foreground">
+                          {tpl.category} · {tpl.starterSections.length} starter sections
+                        </div>
+                        <p className="text-xs text-muted-foreground leading-relaxed">
                           {tpl.description}
                         </p>
                       </div>
-                      <div className="flex flex-col gap-2 pt-2 border-t border-slate-100">
+                      <div className="flex flex-col gap-2.5 pt-2 border-t border-border">
                         <div className="flex flex-wrap gap-1">
                           {tpl.sectionPreview.map((sec) => (
-                            <span
-                              key={sec}
-                              className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600"
-                            >
+                            <Badge key={sec} variant="secondary" className="text-[10px] font-normal">
                               {sec}
-                            </span>
+                            </Badge>
                           ))}
                         </div>
-                        <button
-                          type="button"
+                        <Button
+                          variant="brand"
+                          size="sm"
+                          className="w-full"
                           onClick={() => {
-                            setNewTenant((prev) => ({
-                              ...prev,
-                              templateId: tpl.id,
-                              paletteId: tpl.recommendedPaletteId,
-                              allowedPermissions: [...tpl.defaultPermissions],
-                            }));
+                            setSelectedTemplateId(tpl.id);
+                            setSelectedPaletteId(tpl.recommendedPaletteId);
+                            setAllowedPermissions([...tpl.defaultPermissions]);
                             setTab('create');
                           }}
-                          className="w-full rounded bg-[#0037B0] py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
                         >
                           Use This Template
-                        </button>
+                        </Button>
                       </div>
-                    </div>
-                  </div>
+                    </CardContent>
+                  </Card>
                 );
               })}
             </div>
           )}
 
-          {/* Tab: Create New Website */}
+          {/* TAB: Create Website (Zod-Form + Template/Palette Picker + Permission Ceiling) */}
           {tab === 'create' && (
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const res = await fetch('/api/platform/sites', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(newTenant),
-                });
-                const json = (await res.json()) as {
-                  ok?: boolean;
-                  site?: SiteRecord;
-                  message?: string;
-                };
-                if (!res.ok || !json.ok || !json.site) {
-                  flash('err', json.message || 'Could not create website.');
-                  return;
-                }
-                flash('ok', `Created "${json.site.brand.shortName}".`);
-                setNewTenant({
-                  brandName: '',
-                  slug: '',
-                  domain: '',
-                  tagline: '',
-                  templateId: SITE_TEMPLATES[0].id,
-                  paletteId: SITE_TEMPLATES[0].recommendedPaletteId,
-                  ownerName: '',
-                  ownerEmail: '',
-                  ownerPassword: '',
-                  allowedPermissions: [...SITE_TEMPLATES[0].defaultPermissions],
-                });
-                await reload();
-                setTab('sites');
-              }}
-              className="rounded-lg border border-slate-200 bg-white p-6 flex flex-col gap-5"
-            >
-              <div>
-                <h2 className="text-lg font-semibold">Launch New Client Website</h2>
-                <p className="text-sm text-slate-500">
-                  Selected template:{' '}
-                  <span className="font-semibold text-slate-900">
-                    {SITE_TEMPLATES.find((t) => t.id === newTenant.templateId)?.name}
-                  </span>{' '}
-                  ·{' '}
-                  <button
-                    type="button"
-                    onClick={() => setTab('templates')}
-                    className="text-[#0037B0] underline"
-                  >
-                    Change template
-                  </button>
-                </p>
-              </div>
-
-              <div className="flex flex-col gap-2">
-                <span className="text-sm font-semibold text-slate-900">Color Palette</span>
-                <div className="flex flex-wrap gap-2">
-                  {PALETTE_PRESETS.map((pal) => {
-                    const active = newTenant.paletteId === pal.id;
-                    return (
-                      <button
-                        key={pal.id}
-                        type="button"
-                        onClick={() => setNewTenant({ ...newTenant, paletteId: pal.id })}
-                        className={`inline-flex items-center gap-2 rounded-md border px-3 py-2 text-xs font-medium ${
-                          active
-                            ? 'border-[#0037B0] bg-blue-50 text-blue-900'
-                            : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-                        }`}
-                      >
-                        <span className="inline-flex items-center -space-x-1">
-                          <span
-                            className="h-3.5 w-3.5 rounded-full border border-white"
-                            style={{ backgroundColor: pal.tokens.primary }}
-                          />
-                          <span
-                            className="h-3.5 w-3.5 rounded-full border border-white"
-                            style={{ backgroundColor: pal.tokens.navy }}
-                          />
-                          <span
-                            className="h-3.5 w-3.5 rounded-full border border-white"
-                            style={{ backgroundColor: pal.tokens.accent }}
-                          />
-                        </span>
-                        <span>{pal.name}</span>
-                      </button>
-                    );
-                  })}
+            <Card>
+              <CardHeader>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-base">Provision New Client Website</CardTitle>
+                    <CardDescription className="mt-1">
+                      Template: <span className="font-semibold text-foreground">{activeTemplate.name}</span>
+                    </CardDescription>
+                  </div>
+                  <Button variant="outline" size="xs" onClick={() => setTab('templates')}>
+                    Change Template
+                  </Button>
                 </div>
-              </div>
+              </CardHeader>
+              <Separator />
+              <CardContent className="p-5 flex flex-col gap-5">
+                <div className="flex flex-col gap-2">
+                  <span className="text-xs font-semibold text-foreground">Color Palette</span>
+                  <div className="flex flex-wrap gap-2">
+                    {PALETTE_PRESETS.map((pal) => {
+                      const active = selectedPaletteId === pal.id;
+                      return (
+                        <Button
+                          key={pal.id}
+                          type="button"
+                          variant={active ? 'secondary' : 'outline'}
+                          size="xs"
+                          onClick={() => setSelectedPaletteId(pal.id)}
+                          className={active ? 'border-client-brand bg-client-brand-soft text-client-brand' : ''}
+                        >
+                          <span className="inline-flex items-center -space-x-1">
+                            <span
+                              className="h-3 w-3 rounded-full border border-white"
+                              style={{ backgroundColor: pal.tokens.primary }}
+                            />
+                            <span
+                              className="h-3 w-3 rounded-full border border-white"
+                              style={{ backgroundColor: pal.tokens.navy }}
+                            />
+                            <span
+                              className="h-3 w-3 rounded-full border border-white"
+                              style={{ backgroundColor: pal.tokens.accent }}
+                            />
+                          </span>
+                          <span>{pal.name}</span>
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <input
-                  required
-                  placeholder="Client Brand Name (e.g. Northwind Advisory)"
-                  value={newTenant.brandName}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setNewTenant((prev) => ({
-                      ...prev,
-                      brandName: val,
-                      slug:
-                        prev.slug ||
-                        val
-                          .toLowerCase()
-                          .replace(/[^a-z0-9]+/g, '-')
-                          .replace(/^-|-$/g, ''),
-                    }));
+                <DynamicForm
+                  schema={createSiteFormSchema}
+                  fieldMeta={createSiteFieldMeta}
+                  submitting={creating}
+                  submitLabel="Provision Website"
+                  onCancel={() => setTab('sites')}
+                  className="flex flex-col gap-5"
+                  extraContent={
+                    <div className="pt-2 border-t border-border">
+                      <PermissionMatrix
+                        title="Allowed Modules / Tenant Permission Ceiling"
+                        selected={allowedPermissions}
+                        onChange={setAllowedPermissions}
+                      />
+                    </div>
+                  }
+                  onSubmit={async (values) => {
+                    if (allowedPermissions.length === 0) {
+                      flash('err', 'Select at least one permission for this tenant.');
+                      return;
+                    }
+                    setCreating(true);
+                    try {
+                      const res = await fetch('/api/platform/sites', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          ...values,
+                          templateId: selectedTemplateId,
+                          paletteId: selectedPaletteId,
+                          allowedPermissions,
+                        }),
+                      });
+                      const json = (await res.json()) as {
+                        ok?: boolean;
+                        site?: SiteRecord;
+                        message?: string;
+                      };
+                      if (!res.ok || !json.ok || !json.site) {
+                        flash('err', json.message || 'Could not create website.');
+                        return;
+                      }
+                      flash('ok', `Provisioned "${json.site.brand.shortName}".`);
+                      await reload();
+                      setTab('sites');
+                    } finally {
+                      setCreating(false);
+                    }
                   }}
-                  className="rounded border border-slate-300 px-3 py-2 text-sm"
                 />
-                <input
-                  required
-                  placeholder="URL Slug (e.g. northwind-advisory)"
-                  value={newTenant.slug}
-                  onChange={(e) => setNewTenant({ ...newTenant, slug: e.target.value })}
-                  className="rounded border border-slate-300 px-3 py-2 text-sm font-mono"
-                />
-                <input
-                  placeholder="Custom Domain (optional, e.g. northwind.com)"
-                  value={newTenant.domain}
-                  onChange={(e) => setNewTenant({ ...newTenant, domain: e.target.value })}
-                  className="rounded border border-slate-300 px-3 py-2 text-sm"
-                />
-                <input
-                  placeholder="Tagline (optional)"
-                  value={newTenant.tagline}
-                  onChange={(e) => setNewTenant({ ...newTenant, tagline: e.target.value })}
-                  className="rounded border border-slate-300 px-3 py-2 text-sm"
-                />
-                <input
-                  placeholder="Client Owner Name (optional)"
-                  value={newTenant.ownerName}
-                  onChange={(e) => setNewTenant({ ...newTenant, ownerName: e.target.value })}
-                  className="rounded border border-slate-300 px-3 py-2 text-sm"
-                />
-                <input
-                  type="email"
-                  placeholder="Client Owner Email (optional)"
-                  value={newTenant.ownerEmail}
-                  onChange={(e) => setNewTenant({ ...newTenant, ownerEmail: e.target.value })}
-                  className="rounded border border-slate-300 px-3 py-2 text-sm"
-                />
-                <input
-                  type="password"
-                  placeholder="Client Owner Password (min 8 chars, optional)"
-                  value={newTenant.ownerPassword}
-                  onChange={(e) => setNewTenant({ ...newTenant, ownerPassword: e.target.value })}
-                  className="rounded border border-slate-300 px-3 py-2 text-sm sm:col-span-2"
+              </CardContent>
+            </Card>
+          )}
+        </main>
+      </div>
+
+      {/* Permissions Ceiling Sheet Drawer (shadcn Dialog Sheet) */}
+      <Dialog open={Boolean(drawerSite)} onOpenChange={(open) => !open && setDrawerSite(null)}>
+        <SheetContent>
+          {drawerSite && (
+            <>
+              <div className="p-5 border-b border-border flex flex-col gap-1 pr-10">
+                <div className="flex items-center gap-2">
+                  <Shield className="h-4 w-4 text-client-brand" aria-hidden="true" />
+                  <DialogTitle>{drawerSite.brand.shortName}</DialogTitle>
+                </div>
+                <DialogDescription className="font-mono text-[11px]">
+                  /sites/{drawerSite.slug}
+                  {drawerSite.domains[0] ? ` · ${drawerSite.domains[0]}` : ''}
+                </DialogDescription>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-5 flex flex-col gap-4">
+                <div className="rounded-md border border-amber-200 bg-status-warning-bg p-3 flex items-start gap-2.5 text-xs text-status-warning-text">
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <p>
+                    Disabling a permission clamps every user inside this tenant&apos;s Studio immediately — even tenant owners cannot bypass the platform ceiling.
+                  </p>
+                </div>
+
+                <PermissionMatrix
+                  title="Module Entitlements"
+                  selected={entitlementDraft}
+                  onChange={setEntitlementDraft}
+                  variant="switch"
+                  columns={1}
                 />
               </div>
 
-              <PermissionMatrix
-                title="Allowed Modules / Permission Ceiling for This Client"
-                selected={newTenant.allowedPermissions}
-                onChange={(allowedPermissions) =>
-                  setNewTenant({ ...newTenant, allowedPermissions })
-                }
-              />
+              <div className="p-4 border-t border-border flex items-center justify-end gap-2">
+                <Button variant="outline" size="sm" onClick={() => setDrawerSite(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={savingEntitlements || entitlementDraft.length === 0}
+                  onClick={saveEntitlements}
+                >
+                  {savingEntitlements ? 'Saving...' : 'Save Changes'}
+                </Button>
+              </div>
+            </>
+          )}
+        </SheetContent>
+      </Dialog>
 
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setTab('sites')}
-                  className="rounded border border-slate-300 bg-white px-4 py-2 text-sm font-medium"
+      {/* Lifecycle Workflow Confirmation Modal (shadcn Dialog) */}
+      <Dialog
+        open={Boolean(pendingTransition)}
+        onOpenChange={(open) => !open && setPendingTransition(null)}
+      >
+        <DialogContent className="max-w-md">
+          {pendingTransition && (
+            <>
+              <DialogHeader>
+                <div className="flex items-start gap-3">
+                  <div
+                    className={`h-9 w-9 rounded-full flex items-center justify-center shrink-0 ${
+                      pendingTransition.targetState === 'suspended'
+                        ? 'bg-status-suspended-bg text-status-suspended-text'
+                        : 'bg-status-published-bg text-status-published-text'
+                    }`}
+                  >
+                    {pendingTransition.targetState === 'suspended' ? (
+                      <PauseCircle className="h-5 w-5" aria-hidden="true" />
+                    ) : (
+                      <PlayCircle className="h-5 w-5" aria-hidden="true" />
+                    )}
+                  </div>
+                  <div>
+                    <DialogTitle>
+                      {pendingTransition.label}: {pendingTransition.site.brand.shortName}?
+                    </DialogTitle>
+                    <DialogDescription className="mt-1.5">
+                      {pendingTransition.targetState === 'suspended'
+                        ? 'Visitors will see a temporary unavailable notice instead of the live website. The status change is recorded in the audit log via the site-lifecycle workflow.'
+                        : 'The website will become publicly reachable again immediately and status will be recorded in the audit log.'}
+                    </DialogDescription>
+                  </div>
+                </div>
+              </DialogHeader>
+              <DialogFooter className="pt-3 border-t border-border">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setPendingTransition(null)}
                 >
                   Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded bg-[#0037B0] px-5 py-2 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+                </Button>
+                <Button
+                  variant={pendingTransition.targetState === 'suspended' ? 'destructive' : 'brand'}
+                  size="sm"
+                  disabled={transitioning}
+                  onClick={executeSiteTransition}
                 >
-                  Create Website
-                </button>
-              </div>
-            </form>
+                  {transitioning ? 'Updating...' : pendingTransition.label}
+                </Button>
+              </DialogFooter>
+            </>
           )}
-        </div>
-      </main>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

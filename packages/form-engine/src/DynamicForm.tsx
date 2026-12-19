@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { FormProvider, useForm, type FieldValues, type Path } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Loader2 } from 'lucide-react';
@@ -10,11 +10,13 @@ import {
   generateDefaultValues,
   type FieldMetaMap,
 } from './schemaParser';
+import { useFormUI } from './uiContext';
 
 export interface DynamicFormProps<T extends z.ZodObject<Record<string, z.ZodTypeAny>>> {
   schema: T;
   initialValues?: Partial<z.infer<T>>;
   onSubmit: (data: z.infer<T>) => Promise<void> | void;
+  onValuesChange?: (values: Record<string, unknown>, isDirty: boolean) => void;
   fieldMeta?: FieldMetaMap;
   title?: string;
   description?: string;
@@ -22,21 +24,26 @@ export interface DynamicFormProps<T extends z.ZodObject<Record<string, z.ZodType
   submitting?: boolean;
   serverErrors?: Record<string, string>;
   className?: string;
+  columns?: 1 | 2;
   onCancel?: () => void;
+  extraContent?: ReactNode;
+  formId?: string;
+  hideFooter?: boolean;
+  submitVariant?: 'default' | 'brand' | 'outline' | 'destructive';
 }
 
 /**
  * Upgraded, decoupled DynamicForm (ported from amitksingh0880/zod-based-form):
- * - Fixed React Hook call ordering (no hooks after early returns)
- * - Supports initialValues for CMS record editing
- * - Supports serverErrors mapped cleanly onto fields
- * - Supports nested objects, dynamic arrays, selects, colors, checkboxes
+ * - Injects host shadcn/ui primitives cleanly via FormEngineUIProvider
+ * - Supports initialValues, serverErrors, live onValuesChange, 1 or 2 column layout
+ * - Supports nested objects, reorderable arrays, selects, colors, checkboxes
  * - Zero coupling to Auto-web, MongoDB, or Next.js
  */
 export function DynamicForm<T extends z.ZodObject<Record<string, z.ZodTypeAny>>>({
   schema,
   initialValues,
   onSubmit,
+  onValuesChange,
   fieldMeta,
   title,
   description,
@@ -44,8 +51,15 @@ export function DynamicForm<T extends z.ZodObject<Record<string, z.ZodTypeAny>>>
   submitting = false,
   serverErrors,
   className,
+  columns = 2,
   onCancel,
+  extraContent,
+  formId,
+  hideFooter = false,
+  submitVariant = 'brand',
 }: DynamicFormProps<T>) {
+  const ui = useFormUI();
+
   const computedDefaults = {
     ...generateDefaultValues(schema),
     ...(initialValues ?? {}),
@@ -60,7 +74,8 @@ export function DynamicForm<T extends z.ZodObject<Record<string, z.ZodTypeAny>>>
     handleSubmit,
     reset,
     setError,
-    formState: { isSubmitting },
+    watch,
+    formState: { isSubmitting, isDirty },
   } = methods;
 
   useEffect(() => {
@@ -69,6 +84,14 @@ export function DynamicForm<T extends z.ZodObject<Record<string, z.ZodTypeAny>>>
       ...(initialValues ?? {}),
     });
   }, [schema, initialValues, reset]);
+
+  useEffect(() => {
+    if (!onValuesChange) return;
+    const subscription = watch((values) => {
+      onValuesChange(values as Record<string, unknown>, true);
+    });
+    return () => subscription.unsubscribe();
+  }, [watch, onValuesChange]);
 
   useEffect(() => {
     if (!serverErrors) return;
@@ -80,56 +103,76 @@ export function DynamicForm<T extends z.ZodObject<Record<string, z.ZodTypeAny>>>
   }, [serverErrors, setError]);
 
   const busy = submitting || isSubmitting;
+  const ActionButton = ui.Button;
+  void isDirty;
 
   return (
     <FormProvider {...methods}>
       <form
+        id={formId}
         onSubmit={handleSubmit(async (values) => {
           await onSubmit(values as z.infer<T>);
         })}
         noValidate
         className={
           className ??
-          'rounded-lg border border-slate-200 bg-white p-6 flex flex-col gap-5'
+          'rounded-lg border border-slate-200 bg-white p-5 flex flex-col gap-5 shadow-sm'
         }
       >
         {(title || description) && (
           <div className="flex flex-col gap-1 pb-3 border-b border-slate-100">
-            {title && <h3 className="text-lg font-semibold text-slate-900">{title}</h3>}
-            {description && <p className="text-sm text-slate-500">{description}</p>}
+            {title && <h3 className="text-sm font-semibold text-slate-900">{title}</h3>}
+            {description && <p className="text-xs text-slate-500">{description}</p>}
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className={columns === 2 ? 'grid grid-cols-1 sm:grid-cols-2 gap-4' : 'grid grid-cols-1 gap-3.5'}>
           {Object.entries(schema.shape).map(([key, fieldSchema]) => (
             <RenderField
               key={key}
               name={key}
               schema={fieldSchema}
               fieldMeta={fieldMeta}
+              columns={columns}
             />
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-slate-100">
-          {onCancel && (
-            <button
-              type="button"
-              onClick={onCancel}
-              className="rounded border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-            >
-              Cancel
-            </button>
-          )}
-          <button
-            type="submit"
-            disabled={busy}
-            className="inline-flex items-center gap-2 rounded bg-[#0037B0] px-5 py-2 text-sm font-semibold text-white hover:bg-[#1D4ED8] disabled:opacity-60"
-          >
-            {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-            <span>{busy ? 'Saving...' : submitLabel}</span>
-          </button>
-        </div>
+        {extraContent}
+
+        {!hideFooter && (
+          <div className="flex flex-wrap items-center justify-end gap-2.5 pt-4 border-t border-slate-100">
+            {onCancel &&
+              (ActionButton ? (
+                <ActionButton type="button" variant="outline" size="sm" onClick={onCancel}>
+                  Cancel
+                </ActionButton>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  className="rounded-md border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              ))}
+            {ActionButton ? (
+              <ActionButton type="submit" variant={submitVariant} size="sm" disabled={busy}>
+                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                <span>{busy ? 'Saving...' : submitLabel}</span>
+              </ActionButton>
+            ) : (
+              <button
+                type="submit"
+                disabled={busy}
+                className="inline-flex items-center gap-2 rounded-md bg-[#1E3A8A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#172554] disabled:opacity-60"
+              >
+                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                <span>{busy ? 'Saving...' : submitLabel}</span>
+              </button>
+            )}
+          </div>
+        )}
       </form>
     </FormProvider>
   );

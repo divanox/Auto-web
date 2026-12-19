@@ -1,25 +1,55 @@
 'use client';
 
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useState, type FormEvent } from 'react';
-import { Loader2, Lock } from 'lucide-react';
+import { useState } from 'react';
+import { Lock } from 'lucide-react';
+import { z } from 'zod';
+import { DynamicForm } from '@autoweb/form-engine';
+import { Badge } from '@/components/ui/badge';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import { Separator } from '@/components/ui/separator';
+
+const loginSchema = z.object({
+  email: z.string().trim().email('Enter a valid email address.'),
+  password: z.string().min(1, 'Password is required.'),
+});
+
+const loginFieldMeta = {
+  email: {
+    label: 'Work Email',
+    widget: 'email' as const,
+    placeholder: 'admin@autoweb.local',
+    colSpan: 2 as const,
+  },
+  password: {
+    label: 'Password',
+    widget: 'password' as const,
+    placeholder: '••••••••',
+    colSpan: 2 as const,
+  },
+};
 
 export default function LoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
+  async function handleLogin(values: z.infer<typeof loginSchema>) {
     setError(null);
     setLoading(true);
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify(values),
       });
       const json = (await res.json()) as { ok?: boolean; message?: string };
       if (!res.ok || !json.ok) {
@@ -36,68 +66,66 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="min-h-screen bg-[#0B1326] flex items-center justify-center p-6">
-      <div className="w-full max-w-md rounded-xl border border-[#434655] bg-[#131B2E] p-8 text-[#DAE2FD] flex flex-col gap-6">
-        <div className="flex flex-col gap-2">
-          <div className="inline-flex h-10 w-10 items-center justify-center rounded bg-[#0037B0] text-white">
-            <Lock className="h-5 w-5" aria-hidden="true" />
+    <main className="min-h-screen bg-admin-sidebar flex items-center justify-center p-6">
+      <Card className="w-full max-w-md border-slate-800 bg-card shadow-2xl">
+        <CardHeader className="gap-3 pb-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-md bg-admin-sidebar text-on-admin-sidebar">
+                <Lock className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div>
+                <div className="text-sm font-semibold tracking-tight text-foreground">
+                  Auto-web
+                </div>
+                <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                  Enterprise CMS
+                </div>
+              </div>
+            </div>
+            <Badge variant="amber" className="font-mono uppercase">
+              RBAC Protected
+            </Badge>
           </div>
-          <h1 className="text-2xl font-bold tracking-tight">Auto-web Studio</h1>
-          <p className="text-sm text-[#C4C5D7]">
-            Sign in to configure websites, theme tokens, sections, collections, leads, and RBAC roles.
-          </p>
-        </div>
+          <div>
+            <CardTitle className="text-lg">Sign in to Console</CardTitle>
+            <CardDescription className="mt-1">
+              Platform super-admins manage all client websites. Tenant members are routed straight to their isolated Site Studio.
+            </CardDescription>
+          </div>
+        </CardHeader>
 
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <label className="flex flex-col gap-1.5 text-sm font-medium">
-            Email
-            <input
-              type="email"
-              required
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="admin@autoweb.local"
-              className="rounded border border-[#434655] bg-[#171F33] px-3.5 py-2.5 text-sm text-white focus:border-[#B7C4FF] focus:outline-none"
-            />
-          </label>
-
-          <label className="flex flex-col gap-1.5 text-sm font-medium">
-            Password
-            <input
-              type="password"
-              required
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="rounded border border-[#434655] bg-[#171F33] px-3.5 py-2.5 text-sm text-white focus:border-[#B7C4FF] focus:outline-none"
-            />
-          </label>
-
+        <CardContent className="flex flex-col gap-4">
           {error && (
-            <p role="alert" className="rounded border border-red-400/50 bg-red-950/50 px-3 py-2 text-xs text-red-200">
+            <div
+              role="alert"
+              className="rounded-md border border-red-200 bg-status-suspended-bg px-3 py-2 text-xs text-status-suspended-text"
+            >
               {error}
-            </p>
+            </div>
           )}
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="mt-1 inline-flex items-center justify-center gap-2 rounded bg-[#0037B0] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1D4ED8] disabled:opacity-60"
-          >
-            {loading && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-            <span>{loading ? 'Signing in...' : 'Sign In'}</span>
-          </button>
-        </form>
+          <DynamicForm
+            schema={loginSchema}
+            fieldMeta={loginFieldMeta}
+            columns={1}
+            submitLabel="Sign In"
+            submitVariant="default"
+            submitting={loading}
+            onSubmit={handleLogin}
+            className="flex flex-col gap-4"
+          />
+        </CardContent>
 
-        <div className="pt-4 border-t border-[#434655] text-xs text-[#C4C5D7] flex justify-between">
-          <span>Protected by HttpOnly JWT + RBAC</span>
-          <a href="/" className="text-[#B7C4FF] hover:text-white">
-            ← Live Site
-          </a>
-        </div>
-      </div>
+        <Separator />
+
+        <CardFooter className="pt-4 flex items-center justify-between text-xs text-muted-foreground">
+          <span>HttpOnly JWT · Workflow & Zod-Form</span>
+          <Link href="/" className="font-medium text-client-brand hover:underline">
+            ← Platform Home
+          </Link>
+        </CardFooter>
+      </Card>
     </main>
   );
 }

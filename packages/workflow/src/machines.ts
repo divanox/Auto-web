@@ -1,5 +1,19 @@
-import type { ContentStatus, InquiryStatus } from '@autoweb/core';
+import type { ContentStatus, InquiryStatus, SiteStatus } from '@autoweb/core';
 import type { WorkflowMachine } from './engine.ts';
+
+export const SITE_WORKFLOW: WorkflowMachine<SiteStatus> = {
+  id: 'site-lifecycle',
+  initialState: 'active',
+  states: ['active', 'suspended'],
+  transitions: {
+    active: [
+      { to: 'suspended', label: 'Suspend Website', requiredPermission: 'site:delete' },
+    ],
+    suspended: [
+      { to: 'active', label: 'Reactivate Website', requiredPermission: 'site:delete' },
+    ],
+  },
+};
 
 export const PAGE_WORKFLOW: WorkflowMachine<ContentStatus> = {
   id: 'page-publishing',
