@@ -357,24 +357,24 @@ export function TenantStudioClient({
 
   return (
     <div className="min-h-screen flex bg-background text-foreground">
-      {/* World 2 — Clean Light Tenant Studio Sidebar */}
-      <aside className="w-60 shrink-0 bg-card border-r border-border flex flex-col">
+      {/* World 2 — Neutral Hairline Tenant Studio Rail */}
+      <aside className="w-60 shrink-0 bg-admin-sidebar border-r border-border flex flex-col">
         <div className="p-4 border-b border-border flex flex-col gap-2.5">
           {isPlatformAdmin && (
             <Link
               href="/admin"
-              className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground hover:text-client-brand"
+              className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.08em] text-muted-foreground hover:text-foreground transition-colors"
             >
               <ArrowLeft className="h-3 w-3" aria-hidden="true" />
               Platform Console
             </Link>
           )}
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="h-8 w-8 rounded-md bg-client-brand text-white font-semibold text-xs flex items-center justify-center shrink-0">
+            <div className="h-7 w-7 rounded bg-foreground text-background font-mono text-[10px] font-semibold flex items-center justify-center shrink-0">
               {getInitials(site.brand.shortName)}
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-foreground truncate">
+              <div className="text-[12px] font-semibold text-foreground truncate">
                 {site.brand.shortName}
               </div>
               <div className="font-mono text-[10px] text-muted-foreground truncate">
@@ -502,42 +502,40 @@ export function TenantStudioClient({
           </div>
         </header>
 
-        <main className="flex-1 p-6 max-w-6xl w-full mx-auto flex flex-col gap-5">
+        <main className="flex-1 p-6 lg:p-8 max-w-6xl w-full mx-auto flex flex-col gap-6">
           {toast && (
             <div
               role="status"
               className={`rounded-md border px-4 py-2.5 text-xs font-medium ${
                 toast.kind === 'ok'
-                  ? 'border-blue-200 bg-client-brand-soft text-client-brand-foreground'
-                  : 'border-red-200 bg-status-suspended-bg text-status-suspended-text'
+                  ? 'border-border bg-muted text-foreground'
+                  : 'border-[#FECACA] bg-status-suspended-bg text-status-suspended-text'
               }`}
             >
               {toast.text}
             </div>
           )}
 
-          {/* TAB: Overview (Matching TenantSiteOverview.html with real DB values) */}
+          {/* TAB: Overview (Hairline Ledger Layout with real DB values) */}
           {tab === 'overview' && (
-            <div className="flex flex-col gap-5">
-              {/* 4-Card KPI Strip */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="flex flex-col gap-6">
+              {/* Hairline KPI Ledger Strip */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 border border-border rounded-md bg-background divide-y lg:divide-y-0 lg:divide-x divide-border">
                 {[
                   { label: 'Total Pages', value: pages.length, hint: `${pages.filter((p) => p.status === 'published').length} published` },
                   { label: 'Sections', value: totalSections, hint: 'Across all pages' },
                   { label: 'Collections', value: collections.length, hint: `${collections.reduce((a, c) => a + c.items.length, 0)} records` },
                   { label: 'New Inquiries', value: newInquiriesCount, hint: `${inquiries.length} total leads` },
                 ].map((stat) => (
-                  <Card key={stat.label}>
-                    <CardContent className="p-4 flex flex-col gap-1">
-                      <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                        {stat.label}
-                      </span>
-                      <span className="text-2xl font-semibold tracking-tight text-foreground">
-                        {stat.value}
-                      </span>
-                      <span className="text-[11px] text-muted-foreground">{stat.hint}</span>
-                    </CardContent>
-                  </Card>
+                  <div key={stat.label} className="px-5 py-4 flex flex-col gap-1">
+                    <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-muted-foreground">
+                      {stat.label}
+                    </span>
+                    <span className="text-2xl font-semibold tracking-[-0.02em] tabular-nums text-foreground">
+                      {stat.value}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">{stat.hint}</span>
+                  </div>
                 ))}
               </div>
 

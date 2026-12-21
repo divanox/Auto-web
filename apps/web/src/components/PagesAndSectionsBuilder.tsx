@@ -486,10 +486,10 @@ export function PagesAndSectionsBuilder({
         </aside>
 
         {/* CENTER PANE: Live Interactive Visual Preview Canvas */}
-        <main className="flex-1 min-w-0 bg-muted/70 overflow-y-auto p-6">
+        <main className="flex-1 min-w-0 bg-muted overflow-y-auto p-6">
           <div
             style={cssVars}
-            className={`mx-auto w-full ${canvasWidthClass} bg-white rounded-lg border border-border shadow-sm overflow-hidden transition-all`}
+            className={`mx-auto w-full ${canvasWidthClass} bg-white rounded-md border border-border overflow-hidden transition-all`}
           >
             <div className="h-8 bg-slate-100 border-b border-border px-3 flex items-center justify-between text-[10px] font-mono text-muted-foreground">
               <span>{site.domains[0] || `/sites/${site.slug}`}</span>
