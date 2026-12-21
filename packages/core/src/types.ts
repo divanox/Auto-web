@@ -198,12 +198,24 @@ export interface MembershipRecord {
   createdAt: string;
 }
 
+export interface PasswordResetOtpRecord {
+  id: string;
+  userId: string;
+  email: string;
+  otpHash: string;
+  expiresAt: string;
+  attempts: number;
+  maxAttempts: number;
+  consumedAt?: string;
+  createdAt: string;
+}
+
 export interface AuditLogRecord {
   id: string;
   siteId: string;
   actorId: string;
   actorEmail: string;
-  entityType: 'site' | 'page' | 'section' | 'collection' | 'inquiry' | 'membership';
+  entityType: 'site' | 'page' | 'section' | 'collection' | 'inquiry' | 'membership' | 'user';
   entityId: string;
   action: string;
   summary: string;

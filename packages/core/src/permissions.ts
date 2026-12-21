@@ -76,6 +76,18 @@ export const SYSTEM_ROLE_KEYS = [
 
 export type SystemRoleKey = (typeof SYSTEM_ROLE_KEYS)[number];
 
+/**
+ * Numeric privilege rank used to prevent lower-hierarchy members from viewing,
+ * modifying, or escalating to higher-hierarchy accounts.
+ */
+export const ROLE_HIERARCHY_RANK: Record<SystemRoleKey, number> = {
+  viewer: 1,
+  editor: 2,
+  reviewer: 3,
+  admin: 4,
+  owner: 5,
+};
+
 export const DEFAULT_ROLE_PERMISSIONS: Record<SystemRoleKey, readonly Permission[]> = {
   owner: [...PERMISSIONS],
   admin: PERMISSIONS.filter((p) => p !== 'site:delete'),

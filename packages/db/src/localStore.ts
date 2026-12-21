@@ -10,6 +10,7 @@ import type {
   MembershipRecord,
   PageRecord,
   PageSectionRecord,
+  PasswordResetOtpRecord,
   SiteRecord,
   UserRecord,
 } from '@autoweb/core';
@@ -24,6 +25,7 @@ export interface LocalStoreData {
   users: UserRecord[];
   memberships: MembershipRecord[];
   auditLogs: AuditLogRecord[];
+  passwordResetOtps: PasswordResetOtpRecord[];
 }
 
 export function createId(): string {
@@ -45,6 +47,7 @@ function emptyData(): LocalStoreData {
     users: [],
     memberships: [],
     auditLogs: [],
+    passwordResetOtps: [],
   };
 }
 

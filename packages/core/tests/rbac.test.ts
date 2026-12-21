@@ -4,6 +4,8 @@ import {
   DEFAULT_ROLE_PERMISSIONS,
   ForbiddenError,
   assertPermission,
+  canAccessMemberHierarchy,
+  canAssignRole,
   hasPermission,
   normalizeDomain,
   resolveEffectivePermissions,
@@ -66,5 +68,73 @@ describe('@autoweb/core RBAC & security helpers', () => {
     assert.equal(sanitizeSafeUrl('https://smartmavenorbit.com', '#'), 'https://smartmavenorbit.com');
     assert.equal(sanitizeSafeUrl('/solutions', '#'), '/solutions');
     assert.equal(normalizeDomain('SmartMavenOrbit.com:443'), 'smartmavenorbit.com');
+  });
+
+  it('enforces role hierarchy visibility and role-assignment limits', () => {
+    // Platform admin can see/manage everyone and assign any role
+    assert.equal(
+      canAccessMemberHierarchy({
+        actorIsPlatformAdmin: true,
+        actorRoleKey: 'viewer',
+        targetIsPlatformAdmin: true,
+        targetRoleKey: 'owner',
+      }),
+      true
+    );
+    // Tenant owner CANNOT see/manage platform super-admin
+    assert.equal(
+      canAccessMemberHierarchy({
+        actorIsPlatformAdmin: false,
+        actorRoleKey: 'owner',
+        targetIsPlatformAdmin: true,
+        targetRoleKey: 'owner',
+      }),
+      false
+    );
+    // Tenant admin CANNOT see/manage owner or platform admin
+    assert.equal(
+      canAccessMemberHierarchy({
+        actorIsPlatformAdmin: false,
+        actorRoleKey: 'admin',
+        targetIsPlatformAdmin: false,
+        targetRoleKey: 'owner',
+      }),
+      false
+    );
+    assert.equal(
+      canAssignRole({
+        actorIsPlatformAdmin: false,
+        actorRoleKey: 'admin',
+        targetRoleKey: 'owner',
+      }),
+      false
+    );
+    // Tenant admin CAN see/manage same or lower roles
+    assert.equal(
+      canAccessMemberHierarchy({
+        actorIsPlatformAdmin: false,
+        actorRoleKey: 'admin',
+        targetIsPlatformAdmin: false,
+        targetRoleKey: 'admin',
+      }),
+      true
+    );
+    assert.equal(
+      canAccessMemberHierarchy({
+        actorIsPlatformAdmin: false,
+        actorRoleKey: 'admin',
+        targetIsPlatformAdmin: false,
+        targetRoleKey: 'editor',
+      }),
+      true
+    );
+    assert.equal(
+      canAssignRole({
+        actorIsPlatformAdmin: false,
+        actorRoleKey: 'admin',
+        targetRoleKey: 'editor',
+      }),
+      true
+    );
   });
 });
