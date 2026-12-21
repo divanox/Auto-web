@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -38,6 +38,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
+import { PreviewFrame } from '@/components/PreviewFrame';
 import {
   Select,
   SelectContent,
@@ -115,6 +116,24 @@ export function PagesAndSectionsBuilder({
   const [saving, setSaving] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
   const [liveDraftById, setLiveDraftById] = useState<Record<string, Record<string, unknown>>>({});
+  const canvasOuterRef = useRef<HTMLDivElement>(null);
+  const [availableWidth, setAvailableWidth] = useState(0);
+  const [artboardHeight, setArtboardHeight] = useState(720);
+
+  const targetWidth = viewport === 'mobile' ? 390 : viewport === 'tablet' ? 768 : 1280;
+  const scale =
+    availableWidth > 0 ? Math.min(1, Math.max(0.35, availableWidth / targetWidth)) : 1;
+
+  useEffect(() => {
+    const outer = canvasOuterRef.current;
+    if (!outer) return;
+    const ro = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? 0;
+      if (width > 0) setAvailableWidth(width);
+    });
+    ro.observe(outer);
+    return () => ro.disconnect();
+  }, []);
 
   const activePage = useMemo(
     () => pages.find((p) => p.id === activePageId) ?? pages[0] ?? null,
@@ -184,13 +203,6 @@ export function PagesAndSectionsBuilder({
       'Section order updated.'
     );
   }
-
-  const canvasWidthClass =
-    viewport === 'mobile'
-      ? 'max-w-sm'
-      : viewport === 'tablet'
-        ? 'max-w-2xl'
-        : 'max-w-4xl';
 
   const cssVars = useMemo(() => tokensToCssVariables(site.theme) as CSSProperties, [site.theme]);
 
@@ -486,83 +498,104 @@ export function PagesAndSectionsBuilder({
           </div>
         </aside>
 
-        {/* CENTER PANE: Live Interactive Visual Preview Canvas */}
-        <main className="flex-1 min-w-0 bg-muted overflow-y-auto p-6">
-          <div
-            style={cssVars}
-            className={`mx-auto w-full ${canvasWidthClass} bg-white rounded-md border border-border overflow-hidden transition-all`}
-          >
-            <div className="h-8 bg-slate-100 border-b border-border px-3 flex items-center justify-between text-[10px] font-mono text-muted-foreground">
-              <span>{site.domains[0] || `/sites/${site.slug}`}</span>
-              <span>
-                {viewport.toUpperCase()} · LIVE DRAFT CANVAS
-              </span>
-            </div>
+        {/* CENTER PANE: Live Interactive Isolated Viewport Preview */}
+        <main className="flex-1 min-w-0 bg-muted overflow-y-auto p-5">
+          <div ref={canvasOuterRef} className="w-full flex justify-center">
+            <div
+              style={{
+                width: `${Math.round(targetWidth * scale)}px`,
+                height: `${Math.round((artboardHeight + 36) * scale)}px`,
+              }}
+              className="relative shrink-0"
+            >
+              <div
+                style={{
+                  width: `${targetWidth}px`,
+                  transform: `scale(${scale})`,
+                  transformOrigin: 'top left',
+                }}
+                className="bg-white rounded-md border border-border overflow-hidden"
+              >
+                <div className="h-9 bg-slate-100 border-b border-border px-4 flex items-center justify-between text-[11px] font-mono text-muted-foreground">
+                  <span>{site.domains[0] || `/sites/${site.slug}`}</span>
+                  <span>
+                    {viewport.toUpperCase()} ({targetWidth}PX · {Math.round(scale * 100)}%)
+                  </span>
+                </div>
 
-            {activePage.sections.length === 0 ? (
-              <EmptyState
-                illustration="layers"
-                title="This page has no sections yet"
-                description="Add a schema-validated section from the theme pack to start composing this page."
-                action={
-                  canWrite ? (
-                    <Button size="xs" onClick={() => setPickerOpen(true)}>
-                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                      Add first section
-                    </Button>
-                  ) : undefined
-                }
-              />
-            ) : (
-              <div>
-                {activePage.sections.map((sec) => {
-                  const def = corporateB2bTheme.sections.find(
-                    (d) => d.slug === sec.templateSlug
-                  );
-                  if (!def) return null;
-                  const Renderer = def.Renderer;
-                  const isSelected = sec.id === selectedSectionId;
-                  const content = liveDraftById[sec.id] ?? sec.draftContent;
+                {activePage.sections.length === 0 ? (
+                  <EmptyState
+                    illustration="layers"
+                    title="This page has no sections yet"
+                    description="Add a schema-validated section from the theme pack to start composing this page."
+                    action={
+                      canWrite ? (
+                        <Button size="xs" onClick={() => setPickerOpen(true)}>
+                          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                          Add first section
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                ) : (
+                  <PreviewFrame
+                    title={`${site.brand.shortName} ${viewport} preview`}
+                    width={targetWidth}
+                    cssVars={cssVars}
+                    onHeightChange={setArtboardHeight}
+                  >
+                    <div>
+                      {activePage.sections.map((sec) => {
+                        const def = corporateB2bTheme.sections.find(
+                          (d) => d.slug === sec.templateSlug
+                        );
+                        if (!def) return null;
+                        const Renderer = def.Renderer;
+                        const isSelected = sec.id === selectedSectionId;
+                        const content = liveDraftById[sec.id] ?? sec.draftContent;
 
-                  return (
-                    <div
-                      key={sec.id}
-                      onClick={() => {
-                        setSelectedSectionId(sec.id);
-                        setIsDirty(false);
-                      }}
-                      className={`relative cursor-pointer transition-all ${
-                        !sec.isVisible ? 'opacity-40' : ''
-                      } ${
-                        isSelected
-                          ? 'ring-2 ring-inset ring-foreground z-10'
-                          : 'hover:ring-1 hover:ring-inset hover:ring-foreground/30'
-                      }`}
-                    >
-                      {isSelected && (
-                        <div className="absolute top-2 left-2 z-20 rounded bg-foreground px-2 py-0.5 font-mono text-[10px] text-background">
-                          {def.label}
-                        </div>
-                      )}
-                      <div className="pointer-events-none">
-                        <Renderer
-                          content={content}
-                          ctx={{
-                            siteId: site.id,
-                            siteSlug: site.slug,
-                            brand: site.brand,
-                            navigation: site.navigation,
-                            tokens: site.theme,
-                            surface: sec.config.surface ?? def.defaultSurface,
-                            layout: sec.config.layout,
-                          }}
-                        />
-                      </div>
+                        return (
+                          <div
+                            key={sec.id}
+                            onClick={() => {
+                              setSelectedSectionId(sec.id);
+                              setIsDirty(false);
+                            }}
+                            className={`relative cursor-pointer transition-all ${
+                              !sec.isVisible ? 'opacity-40' : ''
+                            } ${
+                              isSelected
+                                ? 'ring-2 ring-inset ring-foreground z-10'
+                                : 'hover:ring-1 hover:ring-inset hover:ring-foreground/30'
+                            }`}
+                          >
+                            {isSelected && (
+                              <div className="absolute top-2 left-2 z-20 rounded bg-foreground px-2 py-0.5 font-mono text-[10px] text-background">
+                                {def.label}
+                              </div>
+                            )}
+                            <div className="pointer-events-none">
+                              <Renderer
+                                content={content}
+                                ctx={{
+                                  siteId: site.id,
+                                  siteSlug: site.slug,
+                                  brand: site.brand,
+                                  navigation: site.navigation,
+                                  tokens: site.theme,
+                                  surface: sec.config.surface ?? def.defaultSurface,
+                                  layout: sec.config.layout,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
-                  );
-                })}
+                  </PreviewFrame>
+                )}
               </div>
-            )}
+            </div>
           </div>
         </main>
 
@@ -668,6 +701,20 @@ export function PagesAndSectionsBuilder({
                         </TabsTrigger>
                       </TabsList>
                     </Tabs>
+                  </div>
+                )}
+
+                {selectedSection.templateSlug === 'hero' && (
+                  <div className="rounded border border-border bg-muted/50 px-3 py-2 text-[11px] text-muted-foreground leading-relaxed">
+                    Brand tagline is managed centrally in{' '}
+                    <button
+                      type="button"
+                      onClick={onBack}
+                      className="font-medium text-foreground underline underline-offset-2"
+                    >
+                      Brand, Nav &amp; SEO → Brand &amp; contacts
+                    </button>
+                    .
                   </div>
                 )}
 

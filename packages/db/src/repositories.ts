@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import {
   PERMISSIONS,
+  canAccessMemberHierarchy,
   normalizeDomain,
   resolveEffectivePermissions,
   resolveMembershipPermissions,
@@ -13,6 +14,7 @@ import {
   type MembershipRecord,
   type PageRecord,
   type PageSectionRecord,
+  type PasswordResetOtpRecord,
   type Permission,
   type PublicUser,
   type SiteBrand,
@@ -54,6 +56,7 @@ async function loadState(): Promise<LocalStoreData> {
     users: [],
     memberships: [],
     auditLogs: [],
+    passwordResetOtps: [],
   };
   for (const row of rows) {
     if (row.kind in state) {
@@ -167,6 +170,24 @@ export async function promoteUserToPlatformAdmin(userId: string): Promise<void> 
   );
 }
 
+export async function updateUserPassword(
+  userId: string,
+  newPassword: string
+): Promise<void> {
+  const state = await loadState();
+  const user = state.users.find((u) => u.id === userId);
+  if (!user) throw new Error('User not found.');
+  await persistRecord(
+    'users',
+    {
+      ...user,
+      passwordHash: await bcrypt.hash(newPassword, 10),
+      updatedAt: nowIso(),
+    },
+    state
+  );
+}
+
 export async function verifyUserPassword(
   email: string,
   password: string
@@ -175,6 +196,98 @@ export async function verifyUserPassword(
   if (!user || !user.isActive) return null;
   const ok = await bcrypt.compare(password, user.passwordHash);
   return ok ? toPublicUser(user) : null;
+}
+
+// --- Password Reset OTP ---
+
+export async function getLatestPasswordResetOtpRequestTime(
+  email: string
+): Promise<string | null> {
+  const state = await loadState();
+  const normalized = email.trim().toLowerCase();
+  const latest = state.passwordResetOtps
+    .filter((r) => r.email === normalized)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+  return latest?.createdAt ?? null;
+}
+
+export async function createPasswordResetOtp(params: {
+  userId: string;
+  email: string;
+  otpCode: string;
+  ttlMinutes?: number;
+  maxAttempts?: number;
+}): Promise<PasswordResetOtpRecord> {
+  const state = await loadState();
+  const normalized = params.email.trim().toLowerCase();
+
+  // Invalidate any prior unconsumed OTPs for this user/email so only the latest works.
+  const previousIds = state.passwordResetOtps
+    .filter((r) => !r.consumedAt && (r.userId === params.userId || r.email === normalized))
+    .map((r) => r.id);
+  for (const oldId of previousIds) {
+    await removeRecord('passwordResetOtps', oldId, state);
+  }
+
+  const timestamp = nowIso();
+  const ttlMs = (params.ttlMinutes ?? 10) * 60_000;
+  const record: PasswordResetOtpRecord = {
+    id: createId(),
+    userId: params.userId,
+    email: normalized,
+    otpHash: await bcrypt.hash(params.otpCode, 10),
+    expiresAt: new Date(Date.now() + ttlMs).toISOString(),
+    attempts: 0,
+    maxAttempts: params.maxAttempts ?? 5,
+    createdAt: timestamp,
+  };
+  await persistRecord('passwordResetOtps', record, state);
+  return record;
+}
+
+export type ConsumeOtpResult =
+  | { ok: true; userId: string }
+  | { ok: false; reason: 'not_found' | 'expired' | 'max_attempts' | 'invalid'; remainingAttempts?: number };
+
+export async function consumeOrFailPasswordResetOtp(
+  email: string,
+  otpCode: string
+): Promise<ConsumeOtpResult> {
+  const state = await loadState();
+  const normalized = email.trim().toLowerCase();
+  const record = state.passwordResetOtps
+    .filter((r) => r.email === normalized && !r.consumedAt)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+
+  if (!record) return { ok: false, reason: 'not_found' };
+  if (Date.parse(record.expiresAt) <= Date.now()) {
+    return { ok: false, reason: 'expired' };
+  }
+  if (record.attempts >= record.maxAttempts) {
+    return { ok: false, reason: 'max_attempts', remainingAttempts: 0 };
+  }
+
+  const matches = await bcrypt.compare(otpCode.trim(), record.otpHash);
+  if (!matches) {
+    const nextAttempts = record.attempts + 1;
+    await persistRecord(
+      'passwordResetOtps',
+      { ...record, attempts: nextAttempts },
+      state
+    );
+    const remaining = Math.max(0, record.maxAttempts - nextAttempts);
+    if (remaining === 0) {
+      return { ok: false, reason: 'max_attempts', remainingAttempts: 0 };
+    }
+    return { ok: false, reason: 'invalid', remainingAttempts: remaining };
+  }
+
+  await persistRecord(
+    'passwordResetOtps',
+    { ...record, consumedAt: nowIso() },
+    state
+  );
+  return { ok: true, userId: record.userId };
 }
 
 export async function listAllSitesForUser(userId: string): Promise<
@@ -300,6 +413,48 @@ export async function listSiteMembers(siteId: string): Promise<
       return user ? { ...m, user: toPublicUser(user) } : null;
     })
     .filter((row): row is MembershipRecord & { user: PublicUser } => row !== null);
+}
+
+/**
+ * Returns IDs, membership IDs, and emails of users above the caller's hierarchy
+ * (including all platform super-admins) so lower roles cannot see them in member
+ * lists or audit logs.
+ */
+export async function getHiddenHierarchyActors(params: {
+  siteId: string;
+  actorIsPlatformAdmin: boolean;
+  actorRoleKey: SystemRoleKey;
+}): Promise<{ userIds: Set<string>; membershipIds: Set<string>; emails: Set<string> }> {
+  const userIds = new Set<string>();
+  const membershipIds = new Set<string>();
+  const emails = new Set<string>();
+  if (params.actorIsPlatformAdmin) {
+    return { userIds, membershipIds, emails };
+  }
+
+  const state = await loadState();
+  for (const user of state.users) {
+    if (user.isPlatformAdmin) {
+      userIds.add(user.id);
+      emails.add(user.email.toLowerCase());
+    }
+  }
+  for (const membership of state.memberships) {
+    if (membership.siteId !== params.siteId) continue;
+    const memberUser = state.users.find((u) => u.id === membership.userId);
+    const allowed = canAccessMemberHierarchy({
+      actorIsPlatformAdmin: false,
+      actorRoleKey: params.actorRoleKey,
+      targetIsPlatformAdmin: Boolean(memberUser?.isPlatformAdmin),
+      targetRoleKey: membership.roleKey,
+    });
+    if (!allowed) {
+      userIds.add(membership.userId);
+      membershipIds.add(membership.id);
+      if (memberUser) emails.add(memberUser.email.toLowerCase());
+    }
+  }
+  return { userIds, membershipIds, emails };
 }
 
 // --- Sites ---

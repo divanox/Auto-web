@@ -13,6 +13,7 @@ import {
   Globe,
   History,
   Inbox,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -27,6 +28,7 @@ import {
   PERMISSIONS,
   ROLE_DESCRIPTIONS,
   SYSTEM_ROLE_KEYS,
+  canAssignRole,
   type AuditLogRecord,
   type CollectionDefRecord,
   type CollectionItemRecord,
@@ -60,7 +62,14 @@ import { PermissionMatrix } from '@/components/PermissionMatrix';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { CommandPalette, type CommandItem } from '@/components/ui/command-palette';
-import { Dialog, DialogTitle, SheetContent } from '@/components/ui/dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  SheetContent,
+} from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Separator } from '@/components/ui/separator';
 import {
@@ -95,21 +104,26 @@ const inviteMemberSchema = z.object({
   roleKey: z.enum(SYSTEM_ROLE_KEYS),
 });
 
-const inviteMemberFieldMeta = {
+const resetPasswordFormSchema = z.object({
+  newPassword: z.string().min(8, 'New password must be at least 8 characters.'),
+});
+
+const resetPasswordFieldMeta = {
+  newPassword: {
+    label: 'New password',
+    widget: 'password' as const,
+    placeholder: 'Minimum 8 characters',
+    colSpan: 2 as const,
+  },
+};
+
+const baseInviteMemberFieldMeta = {
   name: { label: 'Full name', placeholder: 'e.g. Alex Rivera' },
   email: { label: 'Work email', widget: 'email' as const, placeholder: 'alex@company.com' },
   password: {
     label: 'Initial password',
     widget: 'password' as const,
     placeholder: 'Minimum 8 characters',
-  },
-  roleKey: {
-    label: 'Role',
-    widget: 'select' as const,
-    options: SYSTEM_ROLE_KEYS.map((role) => ({
-      value: role,
-      label: `${role.toUpperCase()} — ${ROLE_DESCRIPTIONS[role]}`,
-    })),
   },
 };
 
@@ -177,8 +191,35 @@ export function TenantStudioClient({
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
   const [customPerms, setCustomPerms] = useState<Permission[]>([]);
   const [inviting, setInviting] = useState(false);
+  const [resetTarget, setResetTarget] = useState<{
+    userId: string;
+    name: string;
+    email: string;
+  } | null>(null);
+  const [resettingPw, setResettingPw] = useState(false);
 
   const can = (perm: Permission) => permissions.includes(perm);
+
+  const inviteMemberFieldMeta = useMemo(
+    () => ({
+      ...baseInviteMemberFieldMeta,
+      roleKey: {
+        label: 'Role',
+        widget: 'select' as const,
+        options: SYSTEM_ROLE_KEYS.filter((role) =>
+          canAssignRole({
+            actorIsPlatformAdmin: isPlatformAdmin,
+            actorRoleKey: roleKey,
+            targetRoleKey: role,
+          })
+        ).map((role) => ({
+          value: role,
+          label: `${role.toUpperCase()} — ${ROLE_DESCRIPTIONS[role]}`,
+        })),
+      },
+    }),
+    [isPlatformAdmin, roleKey]
+  );
 
   const flash = (kind: 'ok' | 'err', text: string) => {
     setToast({ kind, text });
@@ -1218,6 +1259,7 @@ export function TenantStudioClient({
                       <TableHead>Email</TableHead>
                       <TableHead>Role</TableHead>
                       <TableHead className="text-right">Custom Perms</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -1234,6 +1276,23 @@ export function TenantStudioClient({
                         </TableCell>
                         <TableCell className="text-right font-mono tabular-nums text-[11px] text-muted-foreground">
                           {m.customPermissions?.length ?? 0}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={Boolean(m.user.isPlatformAdmin) && !isPlatformAdmin}
+                            onClick={() =>
+                              setResetTarget({
+                                userId: m.userId,
+                                name: m.user.name,
+                                email: m.user.email,
+                              })
+                            }
+                          >
+                            <KeyRound className="h-3 w-3" aria-hidden="true" />
+                            Reset password
+                          </Button>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -1350,6 +1409,58 @@ export function TenantStudioClient({
           )}
         </main>
       </div>
+
+      {/* Reset Password Dialog (Zod-Form) */}
+      <Dialog
+        open={Boolean(resetTarget)}
+        onOpenChange={(open) => !open && setResetTarget(null)}
+      >
+        <DialogContent className="max-w-md">
+          {resetTarget && (
+            <>
+              <DialogHeader>
+                <DialogTitle>Reset password</DialogTitle>
+                <DialogDescription>
+                  Set a new password for <strong>{resetTarget.name}</strong> ({resetTarget.email}). This action is recorded in the audit log.
+                </DialogDescription>
+              </DialogHeader>
+              <DynamicForm
+                schema={resetPasswordFormSchema}
+                fieldMeta={resetPasswordFieldMeta}
+                columns={1}
+                submitting={resettingPw}
+                submitLabel="Update password"
+                submitVariant="default"
+                onCancel={() => setResetTarget(null)}
+                className="flex flex-col gap-4 pt-2"
+                onSubmit={async (values) => {
+                  setResettingPw(true);
+                  try {
+                    const res = await fetch(`/api/admin/sites/${site.id}/members`, {
+                      method: 'PATCH',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        userId: resetTarget.userId,
+                        newPassword: values.newPassword,
+                      }),
+                    });
+                    const json = (await res.json()) as { ok?: boolean; message?: string };
+                    if (!res.ok || !json.ok) {
+                      flash('err', json.message || 'Could not reset password.');
+                      return;
+                    }
+                    flash('ok', `Password updated for ${resetTarget.email}.`);
+                    setResetTarget(null);
+                    await refresh();
+                  } finally {
+                    setResettingPw(false);
+                  }
+                }}
+              />
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Command Palette (Ctrl/⌘ + K) */}
       <CommandPalette open={commandOpen} onOpenChange={setCommandOpen} items={commandItems} />

@@ -1,6 +1,7 @@
 import {
   DEFAULT_ROLE_PERMISSIONS,
   PERMISSIONS,
+  ROLE_HIERARCHY_RANK,
   type Permission,
   type SystemRoleKey,
 } from './permissions.ts';
@@ -93,6 +94,35 @@ export function assertPermission(
   if (!hasPermission(permissions, required)) {
     throw new ForbiddenError(required);
   }
+}
+
+/**
+ * Returns true when the actor is allowed to view or manage a target member
+ * based on role hierarchy. Non-platform admins can never see or manage
+ * platform super-admins or members with a strictly higher role rank.
+ */
+export function canAccessMemberHierarchy(params: {
+  actorIsPlatformAdmin?: boolean;
+  actorRoleKey: SystemRoleKey;
+  targetIsPlatformAdmin?: boolean;
+  targetRoleKey: SystemRoleKey;
+}): boolean {
+  if (params.actorIsPlatformAdmin) return true;
+  if (params.targetIsPlatformAdmin) return false;
+  return ROLE_HIERARCHY_RANK[params.targetRoleKey] <= ROLE_HIERARCHY_RANK[params.actorRoleKey];
+}
+
+/**
+ * Returns true when the actor is allowed to assign `targetRoleKey`.
+ * Non-platform admins cannot assign roles strictly above their own rank.
+ */
+export function canAssignRole(params: {
+  actorIsPlatformAdmin?: boolean;
+  actorRoleKey: SystemRoleKey;
+  targetRoleKey: SystemRoleKey;
+}): boolean {
+  if (params.actorIsPlatformAdmin) return true;
+  return ROLE_HIERARCHY_RANK[params.targetRoleKey] <= ROLE_HIERARCHY_RANK[params.actorRoleKey];
 }
 
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
