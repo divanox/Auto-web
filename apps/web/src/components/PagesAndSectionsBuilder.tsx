@@ -37,6 +37,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { EmptyState } from '@/components/ui/empty-state';
 import {
   Select,
   SelectContent,
@@ -412,10 +413,10 @@ export function PagesAndSectionsBuilder({
                       setIsDirty(false);
                     }
                   }}
-                  className={`group rounded-md border px-2.5 py-2 cursor-pointer transition-colors flex flex-col gap-1.5 ${
+                  className={`group rounded border px-2.5 py-2 cursor-pointer transition-colors flex flex-col gap-1.5 ${
                     active
-                      ? 'border-client-brand bg-client-brand-soft'
-                      : 'border-transparent hover:bg-muted/70'
+                      ? 'border-foreground bg-muted'
+                      : 'border-transparent hover:bg-muted/60'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -499,15 +500,19 @@ export function PagesAndSectionsBuilder({
             </div>
 
             {activePage.sections.length === 0 ? (
-              <div className="p-16 text-center flex flex-col items-center gap-3">
-                <p className="text-sm text-muted-foreground">This page has no sections yet.</p>
-                {canWrite && (
-                  <Button variant="brand" size="sm" onClick={() => setPickerOpen(true)}>
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    Add First Section
-                  </Button>
-                )}
-              </div>
+              <EmptyState
+                illustration="layers"
+                title="This page has no sections yet"
+                description="Add a schema-validated section from the theme pack to start composing this page."
+                action={
+                  canWrite ? (
+                    <Button size="xs" onClick={() => setPickerOpen(true)}>
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      Add first section
+                    </Button>
+                  ) : undefined
+                }
+              />
             ) : (
               <div>
                 {activePage.sections.map((sec) => {
@@ -530,12 +535,12 @@ export function PagesAndSectionsBuilder({
                         !sec.isVisible ? 'opacity-40' : ''
                       } ${
                         isSelected
-                          ? 'ring-2 ring-inset ring-client-brand z-10'
-                          : 'hover:ring-1 hover:ring-inset hover:ring-client-brand/40'
+                          ? 'ring-2 ring-inset ring-foreground z-10'
+                          : 'hover:ring-1 hover:ring-inset hover:ring-foreground/30'
                       }`}
                     >
                       {isSelected && (
-                        <div className="absolute top-2 left-2 z-20 rounded bg-client-brand px-2 py-0.5 font-mono text-[10px] text-white shadow-sm">
+                        <div className="absolute top-2 left-2 z-20 rounded bg-foreground px-2 py-0.5 font-mono text-[10px] text-background">
                           {def.label}
                         </div>
                       )}
