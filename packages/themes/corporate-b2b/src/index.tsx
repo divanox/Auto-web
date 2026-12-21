@@ -667,7 +667,7 @@ const contactSection = defineSection({
       className="bg-[var(--aw-surface-low)] border-b border-[var(--aw-outline)]"
     >
       <div className="max-w-7xl mx-auto px-6 lg:px-8 py-16 lg:py-24 grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
-        <div className="lg:col-span-5 flex flex-col gap-6">
+        <div className="lg:col-span-5 min-w-0 flex flex-col gap-6">
           <div className="flex flex-col gap-3">
             <Eyebrow text={content.eyebrow} />
             <h2 className="text-3xl lg:text-[36px] lg:leading-[42px] font-semibold tracking-tight text-[var(--aw-on-surface)]">
@@ -678,14 +678,14 @@ const contactSection = defineSection({
             </p>
           </div>
 
-          <div className="rounded-xl border border-[var(--aw-outline)] bg-white p-6 flex flex-col gap-4">
+          <div className="rounded-xl border border-[var(--aw-outline)] bg-white p-6 flex flex-col gap-4 min-w-0 overflow-hidden">
             <span className="font-mono text-xs font-semibold uppercase text-[var(--aw-primary)]">
               Company Details
             </span>
             {ctx.brand.contactChannels.map((ch) => (
-              <div key={ch.id} className="flex items-start gap-3">
-                <ThemeIcon name={ch.icon} className="h-4 w-4 text-[var(--aw-primary)] mt-1" />
-                <div className="flex flex-col">
+              <div key={ch.id} className="flex items-start gap-3 min-w-0">
+                <ThemeIcon name={ch.icon} className="h-4 w-4 shrink-0 text-[var(--aw-primary)] mt-1" />
+                <div className="flex flex-col min-w-0">
                   <span className="text-xs font-semibold text-[var(--aw-on-surface)]">
                     {ch.label}
                   </span>
@@ -697,7 +697,7 @@ const contactSection = defineSection({
                       {ch.value}
                     </a>
                   ) : (
-                    <span className="text-sm text-[var(--aw-on-surface-muted)]">
+                    <span className="text-sm text-[var(--aw-on-surface-muted)] break-words">
                       {ch.value}
                     </span>
                   )}
@@ -705,11 +705,11 @@ const contactSection = defineSection({
               </div>
             ))}
             {ctx.brand.registrationLabel && ctx.brand.registrationValue && (
-              <div className="pt-3 border-t border-[var(--aw-outline)] flex items-center justify-between gap-2 text-xs">
+              <div className="pt-3 border-t border-[var(--aw-outline)] flex flex-col gap-1 text-xs min-w-0">
                 <span className="font-semibold text-[var(--aw-on-surface)]">
                   {ctx.brand.registrationLabel}
                 </span>
-                <span className="font-mono text-[var(--aw-on-surface-muted)]">
+                <span className="font-mono text-[11px] text-[var(--aw-on-surface-muted)] break-words">
                   {ctx.brand.registrationValue}
                 </span>
               </div>
@@ -717,7 +717,7 @@ const contactSection = defineSection({
           </div>
         </div>
 
-        <div className="lg:col-span-7">
+        <div className="lg:col-span-7 min-w-0">
           <ContactFormClient
             siteSlug={ctx.siteSlug}
             serviceOptions={content.serviceOptions}
