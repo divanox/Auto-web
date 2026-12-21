@@ -243,7 +243,7 @@ export function PagesAndSectionsBuilder({
   );
 
   return (
-    <div className="h-screen w-full flex flex-col bg-background overflow-hidden">
+    <div className="fixed inset-0 h-dvh w-full flex flex-col bg-background overflow-hidden">
       {/* Top Studio Builder Toolbar (h-14) */}
       <header className="h-14 shrink-0 bg-card border-b border-border px-4 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
