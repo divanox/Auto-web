@@ -24,7 +24,7 @@ function Eyebrow({ text, dark }: { text: string; dark?: boolean }) {
 }
 
 const heroSchema = z.object({
-  badge: z.string().trim().min(1),
+  badge: z.string().trim().optional(),
   headline: z.string().trim().min(4),
   description: z.string().trim().min(10),
   primaryCtaLabel: z.string().trim().min(1),
@@ -59,12 +59,13 @@ const heroSection = defineSection({
   description: 'Split corporate hero with dual entry cards and layered architecture diagram.',
   schema: heroSchema,
   fieldMeta: {
+    badge: { hidden: true },
     description: { widget: 'textarea', rows: 3, colSpan: 2 },
     headline: { colSpan: 2 },
   },
   defaultSurface: 'light',
   defaultContent: {
-    badge: 'YOUR TAGLINE HERE',
+    badge: '',
     headline: 'Your Headline Goes Here',
     description: 'Configure this hero description directly from Studio.',
     primaryCtaLabel: 'Explore Solutions',
@@ -77,7 +78,7 @@ const heroSection = defineSection({
     layers: [],
     footerLabel: 'Structured Governance & Support',
   },
-  Renderer: ({ content }) => (
+  Renderer: ({ content, ctx }) => (
     <section
       id="home"
       className="bg-[var(--aw-surface)] border-b border-[var(--aw-outline)]"
@@ -85,10 +86,12 @@ const heroSection = defineSection({
       <div className="max-w-7xl mx-auto px-6 lg:px-8 py-16 lg:py-24 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
         <div className="lg:col-span-7 flex flex-col gap-7">
           <div className="flex flex-col gap-5">
-            <span className="self-start inline-flex items-center gap-2 rounded-full border border-[var(--aw-outline)] bg-[var(--aw-surface-low)] px-3 py-1 font-mono text-xs font-semibold uppercase tracking-wide text-[var(--aw-on-surface-muted)]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--aw-accent)]" />
-              {content.badge}
-            </span>
+            {(ctx.brand.tagline || content.badge) && (
+              <span className="self-start inline-flex items-center gap-2 rounded-full border border-[var(--aw-outline)] bg-[var(--aw-surface-low)] px-3 py-1 font-mono text-xs font-semibold uppercase tracking-wide text-[var(--aw-on-surface-muted)]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--aw-accent)]" />
+                {ctx.brand.tagline || content.badge}
+              </span>
+            )}
             <h1 className="text-4xl lg:text-[54px] lg:leading-[60px] font-bold tracking-tight text-[var(--aw-on-surface)]">
               {content.headline}
             </h1>
