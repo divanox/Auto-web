@@ -54,9 +54,9 @@ export function PermissionMatrix({
         {PERMISSION_GROUPS.map((group) => (
           <div
             key={group.label}
-            className="rounded-md border border-border bg-muted/40 p-3 flex flex-col gap-2.5"
+            className="rounded border border-border bg-background p-3.5 flex flex-col gap-2.5"
           >
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <div className="font-mono text-[10px] uppercase tracking-[0.08em] text-muted-foreground pb-1.5 border-b border-border">
               {group.label}
             </div>
             <div className="flex flex-col gap-2">
